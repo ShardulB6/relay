@@ -1,5 +1,13 @@
-import type { Api, AuthCheck, AuthType, Model } from "@earendil-works/pi-ai";
-import { ArrowUpIcon, SettingsIcon, SquareIcon, SquarePenIcon } from "lucide-react";
+import {
+  clampThinkingLevel,
+  getSupportedThinkingLevels,
+  type Api,
+  type AuthCheck,
+  type AuthType,
+  type Model,
+  type ModelThinkingLevel,
+} from "@earendil-works/pi-ai";
+import { ArrowUpIcon, BrainIcon, SettingsIcon, SquareIcon, SquarePenIcon } from "lucide-react";
 import { useCallback, useEffect, useReducer, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 
@@ -50,6 +58,16 @@ const PROXY_DOT: Record<ProxyStatus, string> = {
   connecting: "bg-muted-foreground/50",
   connected: "bg-emerald-500",
   unreachable: "bg-destructive",
+};
+
+const THINKING_LABEL: Record<ModelThinkingLevel, string> = {
+  off: "Off",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
 };
 
 /** Providers with credentials, and the models those credentials are served. */
@@ -173,6 +191,44 @@ function Header({
   );
 }
 
+/** Reasoning effort for the next message, limited to what the selected model supports. */
+function ReasoningPicker({ app }: { app: RelayApp }) {
+  const model = app.session.model;
+  if (!model?.reasoning) return null;
+  const levels = getSupportedThinkingLevels(model);
+  // The stored level may be one this model lacks; show the one it will actually run with.
+  const level = clampThinkingLevel(model, app.settings.value.thinkingLevel);
+
+  return (
+    <Select
+      value={level}
+      onValueChange={(thinkingLevel) =>
+        thinkingLevel && void app.settings.update({ thinkingLevel })
+      }
+    >
+      <SelectTrigger
+        size="sm"
+        aria-label="Reasoning level"
+        title="Reasoning level"
+        className="-ml-1 h-6! border-transparent bg-transparent px-1.5 text-xs font-normal hover:bg-muted dark:bg-transparent dark:hover:bg-muted/50"
+      >
+        <BrainIcon className="size-3.5!" />
+        <SelectValue>{(value: ModelThinkingLevel) => THINKING_LABEL[value]}</SelectValue>
+      </SelectTrigger>
+      <SelectContent side="top" align="start" alignItemWithTrigger={false} className="min-w-32">
+        <SelectGroup>
+          <SelectLabel>Reasoning</SelectLabel>
+          {levels.map((option) => (
+            <SelectItem key={option} value={option}>
+              {THINKING_LABEL[option]}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+      </SelectContent>
+    </Select>
+  );
+}
+
 function Composer({
   app,
   draft,
@@ -245,15 +301,17 @@ function Composer({
             aria-label="Message"
             rows={2}
             className="max-h-40"
-            placeholder={session.isRunning ? "Send a message to steer the agent…" : "Ask Relay…"}
+            placeholder={
+              session.isRunning
+                ? "Send a message to steer the agent…"
+                : "Ask Relay, or type / for commands"
+            }
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={onKeyDown}
           />
           <InputGroupAddon align="block-end">
-            <span className="text-xs font-normal">
-              <kbd className="font-mono">/</kbd> for commands
-            </span>
+            <ReasoningPicker app={app} />
             <div className="ml-auto flex items-center gap-1">
               {session.isRunning ? (
                 <InputGroupButton
