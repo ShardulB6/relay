@@ -30,7 +30,10 @@ async fn upstream() -> SocketAddr {
                 return None;
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
-            Some((Ok::<_, std::io::Error>(format!("data: {index}\n\n")), index + 1))
+            Some((
+                Ok::<_, std::io::Error>(format!("data: {index}\n\n")),
+                index + 1,
+            ))
         });
         Response::builder()
             .header("content-type", "text/event-stream")
@@ -106,10 +109,7 @@ async fn forwards_the_request_without_browser_headers() {
         .unwrap();
 
     assert_eq!(response.status(), 200);
-    assert_eq!(
-        response.headers()["access-control-allow-origin"],
-        EXTENSION
-    );
+    assert_eq!(response.headers()["access-control-allow-origin"], EXTENSION);
     let echoed: Value = response.json().await.unwrap();
     assert_eq!(echoed["body"], r#"{"hello":"world"}"#);
     let headers = &echoed["headers"];
@@ -117,8 +117,17 @@ async fn forwards_the_request_without_browser_headers() {
     assert_eq!(headers["x-custom"], "kept");
     assert_eq!(headers["content-length"], "17");
     assert_eq!(headers["host"], upstream.to_string());
-    for stripped in ["origin", "cookie", "referer", "sec-fetch-mode", "x-relay-client"] {
-        assert!(headers.get(stripped).is_none(), "{stripped} must not be forwarded");
+    for stripped in [
+        "origin",
+        "cookie",
+        "referer",
+        "sec-fetch-mode",
+        "x-relay-client",
+    ] {
+        assert!(
+            headers.get(stripped).is_none(),
+            "{stripped} must not be forwarded"
+        );
     }
     assert_eq!(state.snapshot().total_requests, 1);
 }
@@ -136,10 +145,7 @@ async fn streams_the_response_and_replaces_upstream_cors() {
         .unwrap();
 
     assert_eq!(response.headers()["content-type"], "text/event-stream");
-    assert_eq!(
-        response.headers()["access-control-allow-origin"],
-        EXTENSION
-    );
+    assert_eq!(response.headers()["access-control-allow-origin"], EXTENSION);
     assert!(response.headers().get("set-cookie").is_none());
 
     // Chunks must arrive one by one, not after the upstream finished.
@@ -161,7 +167,10 @@ async fn answers_preflight() {
         )
         .header("origin", EXTENSION)
         .header("access-control-request-method", "POST")
-        .header("access-control-request-headers", "authorization,content-type")
+        .header(
+            "access-control-request-headers",
+            "authorization,content-type",
+        )
         .send()
         .await
         .unwrap();
@@ -225,7 +234,9 @@ async fn lists_connected_browsers_and_attributes_requests() {
     let (proxy, state) = proxy().await;
     let upstream = upstream().await;
 
-    let mut request = format!("ws://{proxy}/connect").into_client_request().unwrap();
+    let mut request = format!("ws://{proxy}/connect")
+        .into_client_request()
+        .unwrap();
     request
         .headers_mut()
         .insert("origin", EXTENSION.parse().unwrap());
@@ -266,7 +277,9 @@ async fn lists_connected_browsers_and_attributes_requests() {
 #[tokio::test]
 async fn refuses_websockets_from_web_pages() {
     let (proxy, state) = proxy().await;
-    let mut request = format!("ws://{proxy}/connect").into_client_request().unwrap();
+    let mut request = format!("ws://{proxy}/connect")
+        .into_client_request()
+        .unwrap();
     request
         .headers_mut()
         .insert("origin", "https://evil.example".parse().unwrap());

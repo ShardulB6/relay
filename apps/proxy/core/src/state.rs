@@ -98,7 +98,9 @@ impl ProxyState {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         // The lock is never held across an await and the guarded code cannot panic.
-        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn update<T>(&self, change: impl FnOnce(&mut Inner) -> T) -> T {
