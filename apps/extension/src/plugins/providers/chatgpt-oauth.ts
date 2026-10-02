@@ -1,4 +1,5 @@
-import type { OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
+import type { Credential, OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
+import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
 
 // "Sign in with ChatGPT" for a browser extension.
 //
@@ -115,6 +116,18 @@ function credentialFromToken(token: Record<string, unknown>, clientId: string): 
     clientId,
     scopes,
   };
+}
+
+/**
+ * A ChatGPT sign-in is only served the Codex models; OpenAI rejects the rest of the catalog
+ * with a 400. An API key is served every model.
+ */
+export function chatgptModels<T extends { id: string }>(
+  models: readonly T[],
+  credential: Credential | undefined,
+): readonly T[] {
+  if (credential?.type !== "oauth") return models;
+  return models.filter((model) => Object.hasOwn(OPENAI_CODEX_MODELS, model.id));
 }
 
 export function chatgptOAuth(fetch: typeof globalThis.fetch): OAuthAuth {

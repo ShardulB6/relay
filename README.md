@@ -61,11 +61,11 @@ pnpm proxy        # runs the Relay Proxy app (tauri dev)
 
 Credentials are stored in the extension's local storage, per browser profile.
 
-| Provider                      | How to connect                                                                                                    |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| OpenAI                        | API key, or **Sign in with ChatGPT** to use a ChatGPT subscription.                                               |
-| Cloudflare AI Gateway         | Gateway token, account ID and gateway ID. Serves ChatGPT models (`gpt-6-sol`, …) and others through your gateway. |
-| Anthropic, Google, OpenRouter | API key.                                                                                                          |
+| Provider              | How to connect                                                                                                    |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| OpenAI                | API key, or **Sign in with ChatGPT** to use a ChatGPT subscription (Codex models only).                           |
+| Cloudflare AI Gateway | Gateway token, account ID and gateway ID. Serves ChatGPT models (`gpt-6-sol`, …) and others through your gateway. |
+| Google, OpenRouter    | API key.                                                                                                          |
 
 Add more from a plugin with `relay.registerProvider()`; pi-ai ships factories for many providers
 and `createProvider()` covers any OpenAI- or Anthropic-compatible endpoint.

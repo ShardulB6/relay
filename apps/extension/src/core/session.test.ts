@@ -46,7 +46,7 @@ async function harness(plugins: RelayPlugin[] = []) {
         return fauxAssistantMessage(...reply);
       }),
     );
-  return { session, host, settings, notices, requests, respond };
+  return { session, host, models, settings, notices, requests, respond };
 }
 
 const echoTool: AgentTool = {
@@ -196,6 +196,21 @@ describe("AgentSession", () => {
     await settings.update({ model: { provider: "nope", id: "nope" } });
     await session.prompt("hello");
     expect(session.model?.id).toBe("faux-1");
+  });
+
+  test("switches model when the provider's credential is not served the selected one", async () => {
+    const { session, models } = await harness();
+    const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }, { id: "faux-2" }] });
+    models.setProvider({
+      ...faux.provider,
+      filterModels: (list) => list.filter((model) => model.id !== "faux-1"),
+    });
+    faux.setResponses([fauxAssistantMessage(fauxText("ok"))]);
+
+    await session.prompt("hello");
+
+    expect(session.error).toBeUndefined();
+    expect(session.model?.id).toBe("faux-2");
   });
 
   test("restore replaces the transcript and reset starts a new session", async () => {

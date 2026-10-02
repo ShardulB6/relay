@@ -3,6 +3,7 @@ import { html, LitElement, nothing, type PropertyValues, type TemplateResult } f
 
 import type { Notice, RelayApp } from "../core/app.ts";
 import type { ProxyStatus } from "../core/proxy.ts";
+import { preferredModel } from "../core/session.ts";
 import { renderLoginDialog, renderSettings, type LoginDialog } from "./settings.ts";
 import { renderTranscript } from "./transcript.ts";
 
@@ -11,12 +12,6 @@ const PROXY_TITLE: Record<ProxyStatus, string> = {
   connecting: "Connecting to the Relay Proxy app…",
   connected: "Connected to the Relay Proxy app",
   unreachable: "Relay Proxy app not reachable",
-};
-
-/** Picked when a provider is connected and no model has been chosen yet. */
-const PREFERRED_MODELS: Record<string, string> = {
-  openai: "gpt-6.1-sol",
-  "cloudflare-ai-gateway": "gpt-6-sol",
 };
 
 const NOTICE_MS = 5000;
@@ -155,9 +150,7 @@ export class RelayAppElement extends LitElement {
       this.dialog = undefined;
       ui.notify(`${provider?.name ?? providerId} connected`);
       if (!session.model) {
-        const preferred = PREFERRED_MODELS[providerId];
-        const model =
-          (preferred && models.getModel(providerId, preferred)) || models.getModels(providerId)[0];
+        const model = preferredModel(await models.getAvailable(providerId));
         if (model) await settings.update({ model: { provider: providerId, id: model.id } });
       }
     } catch (error) {

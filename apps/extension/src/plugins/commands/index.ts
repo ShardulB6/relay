@@ -27,6 +27,14 @@ export default definePlugin({
         if (slash < 0 || !relay.models.getModel(provider, id)) {
           return relay.ui.notify(`Unknown model "${target}". Use <provider>/<model-id>.`, "error");
         }
+        // A connected account may be served only part of the catalog (ChatGPT sign-in).
+        const served = await relay.models.getAvailable(provider);
+        if (served.length > 0 && !served.some((model) => model.id === id)) {
+          return relay.ui.notify(
+            `"${target}" is not available with the connected account.`,
+            "error",
+          );
+        }
         await relay.session.setModel(provider, id);
         relay.ui.notify(`Model set to ${provider}/${id}`);
       },
