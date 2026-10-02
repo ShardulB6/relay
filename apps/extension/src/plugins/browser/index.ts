@@ -1,18 +1,13 @@
-import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
+import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type, type ImageContent, type TextContent } from "@earendil-works/pi-ai";
-import { html } from "lit";
 
 import { definePlugin } from "../../core/plugin.ts";
 import { pluginApisPrompt, SCRIPTING_PROMPT } from "./prompt.ts";
 import type { ExecResult } from "./protocol.ts";
 import { ScriptRuntime } from "./runtime.ts";
+import { renderExecute } from "./view.tsx";
 
 const MAX_LOG_CHARS = 8000;
-
-interface ExecuteArgs {
-  code?: string;
-  timeoutMs?: number;
-}
 
 function formatResult(result: ExecResult, acceptsImages: boolean): (TextContent | ImageContent)[] {
   const parts: string[] = [];
@@ -35,12 +30,6 @@ function formatResult(result: ExecResult, acceptsImages: boolean): (TextContent 
     for (const image of result.images) content.push({ type: "image", ...image });
   }
   return content;
-}
-
-function outputText(result: AgentToolResult<unknown> | undefined): string {
-  return (result?.content ?? [])
-    .flatMap((block) => (block.type === "text" ? [block.text] : []))
-    .join("\n");
 }
 
 /**
@@ -121,25 +110,7 @@ export default definePlugin({
     };
     relay.registerTool(execute);
 
-    relay.registerToolRenderer("execute", ({ args, result, isRunning }) => {
-      const { code = "" } = (args ?? {}) as ExecuteArgs;
-      const images = (result?.content ?? []).filter((block) => block.type === "image");
-      return html`
-        <details class="tool-section" ?open=${isRunning}>
-          <summary>Script</summary>
-          <pre><code>${code}</code></pre>
-        </details>
-        ${result ? html`<pre class="tool-output">${outputText(result)}</pre>` : ""}
-        ${images.map(
-          (image) =>
-            html`<img
-              class="tool-image"
-              alt="Screenshot returned by the script"
-              src="data:${image.mimeType};base64,${image.data}"
-            />`,
-        )}
-      `;
-    });
+    relay.registerToolRenderer("execute", renderExecute);
 
     relay.on("before_agent_start", async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

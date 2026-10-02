@@ -23,13 +23,13 @@ An AI agent in your browser's sidebar, built to be extended. Relay follows the d
 
 ## Layout
 
-| Path                     | What                                                                               |
-| ------------------------ | ---------------------------------------------------------------------------------- |
-| `apps/extension`         | The MV3 extension: side panel, script sandbox, built-in plugins. Vite+ with CRXJS. |
-| `apps/extension/plugins` | Your plugins. See [plugins/README.md](apps/extension/plugins/README.md).           |
-| `apps/proxy`             | The Tauri app. Its window UI is a Vite+ app in `src/`.                             |
-| `apps/proxy/core`        | The proxy server as a plain Rust crate, with tests and a headless binary.          |
-| `apps/proxy/src-tauri`   | The Tauri shell around the core.                                                   |
+| Path                     | What                                                                                                      |
+| ------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `apps/extension`         | The MV3 extension: side panel (React with shadcn/ui), script sandbox, built-in plugins. Vite+ with CRXJS. |
+| `apps/extension/plugins` | Your plugins. See [plugins/README.md](apps/extension/plugins/README.md).                                  |
+| `apps/proxy`             | The Tauri app. Its window UI is a Vite+ app in `src/`.                                                    |
+| `apps/proxy/core`        | The proxy server as a plain Rust crate, with tests and a headless binary.                                 |
+| `apps/proxy/src-tauri`   | The Tauri shell around the core.                                                                          |
 
 ## Getting started
 

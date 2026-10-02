@@ -1,14 +1,19 @@
 import { fileURLToPath } from "node:url";
 
 import { crx } from "@crxjs/vite-plugin";
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite-plus";
 
 import manifest from "./manifest.config.ts";
 
 export default defineConfig(({ mode }) => ({
-  plugins: [crx({ manifest })],
+  plugins: [react(), tailwindcss(), crx({ manifest })],
   resolve: {
-    alias: { "@relay/sdk": fileURLToPath(new URL("./src/sdk.ts", import.meta.url)) },
+    alias: {
+      "@relay/sdk": fileURLToPath(new URL("./src/sdk.ts", import.meta.url)),
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
+    },
   },
   build: {
     // Functions passed to `page.evaluate` are serialized as source, so they must not be
@@ -21,6 +26,6 @@ export default defineConfig(({ mode }) => ({
     chunkSizeWarningLimit: 2000,
   },
   test: {
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}"],
   },
 }));
