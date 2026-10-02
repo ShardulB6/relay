@@ -57,6 +57,12 @@ pnpm proxy        # runs the Relay Proxy app (tauri dev)
 | `cargo test -p relay-proxy-core`  | Proxy tests. Run from `apps/proxy`.                                          |
 | `cargo run -p relay-proxy-core`   | The proxy without a window, for machines without a display.                  |
 
+GitHub Actions runs CI on pushes and pull requests, and can also be run manually.
+It checks JavaScript formatting, lint and types, runs unit tests, builds both frontends,
+and checks Rust formatting, lints the full Rust workspace (including the Tauri shell),
+and runs the proxy tests. Rust checks use `cargo fmt --all -- --check` and
+`cargo clippy --locked --workspace --all-targets -- -D warnings` from `apps/proxy`.
+
 ## Providers
 
 Credentials are stored in the extension's local storage, per browser profile.
