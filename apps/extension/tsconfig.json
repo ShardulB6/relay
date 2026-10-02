@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["vite/client", "chrome"],
+    "resolveJsonModule": true,
+    "paths": {
+      "@relay/sdk": ["./src/sdk.ts"]
+    }
+  },
+  "include": ["src", "plugins", "manifest.config.ts", "vite.config.ts"]
+}

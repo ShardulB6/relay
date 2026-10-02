@@ -1,0 +1,88 @@
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff;
+  --surface: #f4f5f7;
+  --border: #dcdfe4;
+  --text: #1c1f24;
+  --muted: #626975;
+  --ok: #1f7a46;
+  --danger: #b3261e;
+  font:
+    13px/1.5 system-ui,
+    sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17191d;
+    --surface: #22252b;
+    --border: #353a43;
+    --text: #e6e8ec;
+    --muted: #9aa2af;
+    --ok: #5fd08f;
+    --danger: #ff8a80;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+}
+
+h2 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+p {
+  margin: 0;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.status {
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--ok);
+  border-radius: 8px;
+}
+
+.status.error {
+  border-left-color: var(--danger);
+}
+
+.connections {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.connection {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.connection-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.origin {
+  overflow-wrap: anywhere;
+}

@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Rust / Tauri
+target
+apps/proxy/src-tauri/gen
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
