@@ -1,0 +1,458 @@
+import type { Api, AuthCheck, AuthType, Model } from "@earendil-works/pi-ai";
+import { ArrowUpIcon, SettingsIcon, SquareIcon, SquarePenIcon } from "lucide-react";
+import { useCallback, useEffect, useReducer, useState, type KeyboardEvent } from "react";
+import { toast } from "sonner";
+
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@/components/ui/empty";
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@/components/ui/input-group";
+import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Toaster } from "@/components/ui/sonner";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
+
+import type { RelayApp } from "../core/app.ts";
+import type { ProxyStatus } from "../core/proxy.ts";
+import { preferredModel } from "../core/session.ts";
+import { LoginDialog, SettingsView, type LoginDialogState } from "./settings.tsx";
+import { Transcript } from "./transcript.tsx";
+
+const PROXY_TITLE: Record<ProxyStatus, string> = {
+  off: "Proxy off: requests go straight to the provider",
+  connecting: "Connecting to the Relay Proxy app…",
+  connected: "Connected to the Relay Proxy app",
+  unreachable: "Relay Proxy app not reachable",
+};
+
+const PROXY_DOT: Record<ProxyStatus, string> = {
+  off: "bg-muted-foreground/50",
+  connecting: "bg-muted-foreground/50",
+  connected: "bg-emerald-500",
+  unreachable: "bg-destructive",
+};
+
+/** Providers with credentials, and the models those credentials are served. */
+function useAuth(app: RelayApp) {
+  const [auth, setAuth] = useState<ReadonlyMap<string, AuthCheck | undefined>>(new Map());
+  const [available, setAvailable] = useState<readonly Model<Api>[]>([]);
+
+  useEffect(() => {
+    let current = true;
+    const refresh = async () => {
+      const { models } = app;
+      const checks = new Map<string, AuthCheck | undefined>();
+      for (const provider of models.getProviders()) {
+        checks.set(provider.id, await models.checkAuth(provider.id).catch(() => undefined));
+      }
+      const served = await models.getAvailable();
+      if (!current) return;
+      setAuth(checks);
+      setAvailable(served);
+    };
+    void refresh();
+    const off = app.credentials.onChange.on(() => void refresh());
+    return () => {
+      current = false;
+      off();
+    };
+  }, [app]);
+
+  return { auth, available };
+}
+
+function Header({
+  app,
+  available,
+  openSettings,
+}: {
+  app: RelayApp;
+  available: readonly Model<Api>[];
+  openSettings: () => void;
+}) {
+  const selected = app.settings.value.model;
+  const providers = new Map<string, Model<Api>[]>();
+  for (const model of available) {
+    providers.set(model.provider, [...(providers.get(model.provider) ?? []), model]);
+  }
+  const key = (model: { provider: string; id: string }) => `${model.provider}/${model.id}`;
+  const current = selected && available.find((model) => key(model) === key(selected));
+
+  return (
+    <header className="flex items-center gap-1 border-b p-2 pl-3">
+      <span className="font-heading font-semibold">Relay</span>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span
+              role="img"
+              aria-label={PROXY_TITLE[app.proxy.status]}
+              className={cn("mx-1 size-2 shrink-0 rounded-full", PROXY_DOT[app.proxy.status])}
+            />
+          }
+        />
+        <TooltipContent side="bottom">{PROXY_TITLE[app.proxy.status]}</TooltipContent>
+      </Tooltip>
+      <Select
+        value={current ? key(current) : null}
+        onValueChange={(value) => {
+          // Model ids may contain slashes; the provider id never does.
+          const [provider, ...rest] = (value ?? "").split("/");
+          if (provider && rest.length > 0) void app.session.setModel(provider, rest.join("/"));
+        }}
+      >
+        <SelectTrigger size="sm" aria-label="Model" className="min-w-0 flex-1">
+          <SelectValue
+            placeholder={available.length > 0 ? "Choose a model" : "No provider connected"}
+          >
+            {/* Options are labelled by model name, not by the provider/id value. */}
+            {current ? () => current.name : undefined}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent alignItemWithTrigger={false} className="max-h-80">
+          {[...providers].map(([providerId, list]) => (
+            <SelectGroup key={providerId}>
+              <SelectLabel>{app.models.getProvider(providerId)?.name ?? providerId}</SelectLabel>
+              {list.map((model) => (
+                <SelectItem key={key(model)} value={key(model)}>
+                  {model.name}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          ))}
+        </SelectContent>
+      </Select>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="New conversation"
+              onClick={() => void app.session.reset()}
+            />
+          }
+        >
+          <SquarePenIcon />
+        </TooltipTrigger>
+        <TooltipContent side="bottom">New conversation</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button variant="ghost" size="icon-sm" aria-label="Settings" onClick={openSettings} />
+          }
+        >
+          <SettingsIcon />
+        </TooltipTrigger>
+        <TooltipContent side="bottom" align="end">
+          Settings
+        </TooltipContent>
+      </Tooltip>
+    </header>
+  );
+}
+
+function Composer({
+  app,
+  draft,
+  setDraft,
+}: {
+  app: RelayApp;
+  draft: string;
+  setDraft: (draft: string) => void;
+}) {
+  const { host, session, ui } = app;
+
+  const prefix = /^\/(\S*)$/.exec(draft)?.[1];
+  const commands =
+    prefix === undefined ? [] : [...host.commands].filter(([name]) => name.startsWith(prefix));
+
+  const submit = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    setDraft("");
+
+    const command = /^\/(\S+)\s*([\s\S]*)$/.exec(text);
+    const handler = command && host.commands.get(command[1]!);
+    if (handler) {
+      try {
+        await handler.handler(command[2] ?? "");
+      } catch (error) {
+        ui.notify(error instanceof Error ? error.message : String(error), "error");
+      }
+      return;
+    }
+    await session.prompt(text);
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submit();
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2 p-2 pt-0">
+      {commands.length > 0 ? (
+        <ItemGroup className="gap-0! rounded-lg border p-1">
+          {commands.map(([name, command]) => (
+            <Item
+              key={name}
+              size="xs"
+              render={<button type="button" onClick={() => setDraft(`/${name} `)} />}
+              className="cursor-pointer text-left hover:bg-muted"
+            >
+              <ItemContent>
+                <ItemTitle className="font-mono">/{name}</ItemTitle>
+                <ItemDescription>{command.description}</ItemDescription>
+              </ItemContent>
+            </Item>
+          ))}
+        </ItemGroup>
+      ) : null}
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        {/* The group dims itself when anything inside is disabled; an empty draft only
+            disables Send, so keep the field looking live. */}
+        <InputGroup className="has-disabled:bg-transparent has-disabled:opacity-100 dark:has-disabled:bg-input/30">
+          <InputGroupTextarea
+            aria-label="Message"
+            rows={2}
+            className="max-h-40"
+            placeholder={session.isRunning ? "Send a message to steer the agent…" : "Ask Relay…"}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={onKeyDown}
+          />
+          <InputGroupAddon align="block-end">
+            <span className="text-xs font-normal">
+              <kbd className="font-mono">/</kbd> for commands
+            </span>
+            <div className="ml-auto flex items-center gap-1">
+              {session.isRunning ? (
+                <InputGroupButton
+                  variant="outline"
+                  size="icon-xs"
+                  aria-label="Stop"
+                  onClick={() => session.abort()}
+                >
+                  <SquareIcon className="fill-current" />
+                </InputGroupButton>
+              ) : null}
+              <InputGroupButton
+                type="submit"
+                variant="default"
+                size="icon-xs"
+                aria-label="Send"
+                disabled={!draft.trim()}
+              >
+                <ArrowUpIcon />
+              </InputGroupButton>
+            </div>
+          </InputGroupAddon>
+        </InputGroup>
+      </form>
+    </div>
+  );
+}
+
+function Chat({
+  app,
+  available,
+  openSettings,
+  draft,
+  setDraft,
+}: {
+  app: RelayApp;
+  available: readonly Model<Api>[];
+  openSettings: () => void;
+  draft: string;
+  setDraft: (draft: string) => void;
+}) {
+  const { session } = app;
+  const isEmpty = session.messages.length === 0 && !session.isRunning && !session.error;
+
+  return (
+    <>
+      <Header app={app} available={available} openSettings={openSettings} />
+      {isEmpty ? (
+        <Empty>
+          <EmptyHeader>
+            <EmptyTitle>Relay</EmptyTitle>
+            <EmptyDescription>
+              Ask about the page you are on, or hand off a task in the browser.
+            </EmptyDescription>
+          </EmptyHeader>
+          {available.length === 0 ? (
+            <EmptyContent>
+              <Button onClick={openSettings}>Connect a model provider</Button>
+            </EmptyContent>
+          ) : null}
+        </Empty>
+      ) : (
+        // A new conversation gets a new scroller, so its scroll state starts over.
+        <Transcript key={session.id} app={app} />
+      )}
+      {app.proxy.status === "unreachable" ? (
+        <Alert variant="destructive" className="mx-2 mb-2 w-auto" role="status">
+          <AlertDescription>
+            The Relay Proxy app is not reachable at {app.settings.value.proxyUrl}, so model requests
+            will fail. Start the app, or turn the proxy off in{" "}
+            <button type="button" className="underline underline-offset-3" onClick={openSettings}>
+              settings
+            </button>
+            .
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      <Composer app={app} draft={draft} setDraft={setDraft} />
+    </>
+  );
+}
+
+export function App({ app }: { app: RelayApp }) {
+  const [view, setView] = useState<"chat" | "settings">("chat");
+  // Kept here so an unsent message survives a visit to settings.
+  const [draft, setDraft] = useState("");
+  const [dialog, setDialog] = useState<LoginDialogState>();
+  const [, rerender] = useReducer((count: number) => count + 1, 0);
+  const { auth, available } = useAuth(app);
+
+  // The core is plain mutable objects with change events; the view re-reads them on each.
+  useEffect(() => {
+    const subscriptions = [
+      app.session.onChange.on(rerender),
+      app.proxy.onStatus.on(rerender),
+      app.settings.onChange.on(rerender),
+      app.ui.onRefresh.on(rerender),
+      app.ui.onOpenSettings.on(() => setView("settings")),
+      app.ui.onNotice.on(({ message, level }) =>
+        level === "error" ? toast.error(message) : toast(message),
+      ),
+    ];
+    return () => subscriptions.forEach((off) => off());
+  }, [app]);
+
+  const login = useCallback(
+    async (providerId: string, type: AuthType) => {
+      const { models, session, settings, ui, deviceId } = app;
+      const provider = models.getProvider(providerId);
+      const abort = new AbortController();
+      const update = (patch: Partial<LoginDialogState>) =>
+        setDialog((current) => current && { ...current, ...patch });
+      setDialog({
+        title: `Connect ${provider?.name ?? providerId}`,
+        events: [],
+        cancel: () => {
+          abort.abort();
+          setDialog(undefined);
+        },
+      });
+
+      try {
+        await models.login(
+          providerId,
+          type,
+          {
+            signal: abort.signal,
+            notify: (event) => {
+              if (event.type === "auth_url") void chrome.tabs.create({ url: event.url });
+              setDialog((current) => current && { ...current, events: [...current.events, event] });
+            },
+            prompt: (prompt) =>
+              new Promise<string>((resolve, reject) => {
+                const cancelled = () => reject(new Error("Login cancelled"));
+                abort.signal.addEventListener("abort", cancelled, { once: true });
+                // The flow can retract a prompt, e.g. when the browser redirect arrives first.
+                prompt.signal?.addEventListener(
+                  "abort",
+                  () => {
+                    update({ prompt: undefined });
+                    cancelled();
+                  },
+                  { once: true },
+                );
+                update({
+                  prompt: {
+                    prompt,
+                    submit: (value) => {
+                      update({ prompt: undefined });
+                      resolve(value);
+                    },
+                  },
+                });
+              }),
+          },
+          { getDeviceId: () => deviceId },
+        );
+        setDialog(undefined);
+        ui.notify(`${provider?.name ?? providerId} connected`);
+        if (!session.model) {
+          const model = preferredModel(await models.getAvailable(providerId));
+          if (model) await settings.update({ model: { provider: providerId, id: model.id } });
+        }
+      } catch (error) {
+        if (abort.signal.aborted) return;
+        update({
+          prompt: undefined,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    [app],
+  );
+
+  return (
+    <TooltipProvider>
+      <div className="flex h-full min-w-0 flex-col">
+        {view === "settings" ? (
+          <SettingsView
+            app={app}
+            auth={auth}
+            actions={{
+              login: (providerId, type) => void login(providerId, type),
+              logout: (providerId) => void app.models.logout(providerId),
+              close: () => setView("chat"),
+            }}
+          />
+        ) : (
+          <Chat
+            app={app}
+            available={available}
+            openSettings={() => setView("settings")}
+            draft={draft}
+            setDraft={setDraft}
+          />
+        )}
+      </div>
+      <LoginDialog dialog={dialog} />
+      <Toaster position="top-center" />
+    </TooltipProvider>
+  );
+}

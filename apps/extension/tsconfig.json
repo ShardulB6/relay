@@ -3,8 +3,10 @@
   "compilerOptions": {
     "types": ["vite/client", "chrome"],
     "resolveJsonModule": true,
+    "jsx": "react-jsx",
     "paths": {
-      "@relay/sdk": ["./src/sdk.ts"]
+      "@relay/sdk": ["./src/sdk.ts"],
+      "@/*": ["./src/*"]
     }
   },
   "include": ["src", "plugins", "manifest.config.ts", "vite.config.ts"]

@@ -12,7 +12,7 @@ import type {
   Provider,
   TextContent,
 } from "@earendil-works/pi-ai";
-import type { TemplateResult } from "lit";
+import type { ReactNode } from "react";
 
 import type { KeyValueStore } from "./storage.ts";
 
@@ -121,13 +121,16 @@ export interface ToolRenderContext {
   isRunning: boolean;
 }
 
-/** Renders a tool call in the transcript. Return a Lit template, a DOM node, or a string. */
-export type ToolRenderer = (context: ToolRenderContext) => TemplateResult | Node | string;
+/**
+ * Renders the details of a tool call in the transcript. Called while the transcript renders,
+ * so return an element of your own component if you need hooks.
+ */
+export type ToolRenderer = (context: ToolRenderContext) => ReactNode;
 
 export interface SettingsSection {
   id: string;
   title: string;
-  render(): TemplateResult | Node | string;
+  render(): ReactNode;
 }
 
 // ---------------------------------------------------------------------------------------------

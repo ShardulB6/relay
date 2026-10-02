@@ -1,6 +1,7 @@
 # Relay plugins
 
-Every folder here with an `index.ts` that default-exports a plugin is bundled into the extension.
+Every folder here with an `index.ts` (or `index.tsx`) that default-exports a plugin is bundled into
+the extension.
 Add a folder, rebuild (`vp build`, or keep `vp dev` running), and reload the extension.
 
 ```ts
@@ -66,6 +67,23 @@ relay.on("tool_call", async ({ toolName }) => {
   }
 });
 ```
+
+## UI
+
+The side panel is React with [shadcn/ui](https://ui.shadcn.com) components (Base UI, Tailwind).
+A tool renderer or a settings section returns a React node, so name the file `index.tsx`:
+
+```tsx
+import { Badge } from "@/components/ui/badge";
+
+relay.registerToolRenderer("lookup", ({ args, result, isRunning }) => (
+  <Badge variant="secondary">{isRunning ? "Looking up…" : "Done"}</Badge>
+));
+```
+
+The renderer is called while the transcript renders. Return an element of your own component
+(`<Lookup {...context} />`) if you need hooks. The components already installed are in
+`src/components/ui`; add another with `pnpm dlx shadcn@latest add <name>` from `apps/extension`.
 
 ## Tools or script APIs?
 

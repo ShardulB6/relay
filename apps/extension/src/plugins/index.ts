@@ -4,9 +4,9 @@ import commands from "./commands/index.ts";
 import providers from "./providers/index.ts";
 import sessions from "./sessions/index.ts";
 
-// User plugins: every `apps/extension/plugins/<name>/index.ts` that default-exports a plugin
+// User plugins: every `apps/extension/plugins/<name>/index.ts(x)` that default-exports a plugin
 // is picked up at build time. See plugins/README.md.
-const userModules = import.meta.glob<{ default: RelayPlugin }>("../../plugins/*/index.ts", {
+const userModules = import.meta.glob<{ default: RelayPlugin }>("../../plugins/*/index.{ts,tsx}", {
   eager: true,
 });
 
