@@ -57,11 +57,29 @@ pnpm proxy        # runs the Relay Proxy app (tauri dev)
 | `cargo test -p relay-proxy-core`  | Proxy tests. Run from `apps/proxy`.                                          |
 | `cargo run -p relay-proxy-core`   | The proxy without a window, for machines without a display.                  |
 
-GitHub Actions runs CI on pushes and pull requests, and can also be run manually.
+GitHub Actions runs CI on pull requests and pushes to `main`. Feature branch pushes
+are checked through their pull request, so they do not trigger a second CI run.
 It checks JavaScript formatting, lint and types, runs unit tests, builds both frontends,
 and checks Rust formatting, lints the full Rust workspace (including the Tauri shell),
 and runs the proxy tests. Rust checks use `cargo fmt --all -- --check` and
 `cargo clippy --locked --workspace --all-targets -- -D warnings` from `apps/proxy`.
+
+To download ready-to-run builds, open **Actions → Build downloads → Run workflow**
+and select the branch to build. After the jobs finish, download the artifacts from
+the workflow run (retained for 30 days):
+
+- `relay-extension`: unzip it, then use **Load unpacked** in `chrome://extensions`
+  and select the folder containing `manifest.json`.
+- `relay-proxy-linux-x64`: install the `.deb`, or make the `.AppImage` executable
+  and run it.
+- `relay-proxy-windows-x64`: run the `.exe` or `.msi` installer.
+- `relay-proxy-macos-universal`: open the `.dmg` and drag the app into Applications.
+  This build supports both Apple Silicon and Intel Macs.
+
+Start the proxy app before using the extension. These builds do not require Node,
+pnpm, or Rust on your machine. The macOS and Windows installers are not signed with
+a distribution certificate; you may need to allow the app through your OS security
+prompt. The manual workflow becomes available after it is merged into `main`.
 
 ## Providers
 
