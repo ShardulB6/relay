@@ -32,7 +32,6 @@ You work in their real browser: their open tabs, their logged-in sessions, their
 /** Picked over a provider's first model when no usable model is selected. */
 const PREFERRED_MODELS: Record<string, string> = {
   openai: "gpt-6.1-sol",
-  "cloudflare-ai-gateway": "gpt-6-sol",
 };
 
 /** The model to default to out of `models`: a provider's preferred one, or else the first. */
