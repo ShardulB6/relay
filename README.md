@@ -124,6 +124,10 @@ web page cannot use it. Other extensions installed in your browser could.
 You can turn the proxy off in settings. Relay then calls providers directly, which works only
 for APIs that allow browser origins.
 
+## Future features
+
+- Ability to add userscripts.
+
 ## Security notes
 
 Relay acts in your real browser with your logged-in sessions. Treat it like handing someone your
