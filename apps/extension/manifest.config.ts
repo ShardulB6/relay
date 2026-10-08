@@ -20,7 +20,9 @@ export default defineManifest({
   // Model-written scripts run here: sandboxed pages may use `new Function`, and they have no
   // access to chrome.* APIs or extension storage (where credentials live).
   sandbox: { pages: ["sandbox.html"] },
-  permissions: ["sidePanel", "debugger", "tabs", "storage", "unlimitedStorage"],
+  permissions: ["sidePanel", "debugger", "tabs", "storage", "unlimitedStorage", "userScripts"],
   // Only the local proxy app; provider APIs are reached through it.
   host_permissions: ["http://127.0.0.1/*", "http://localhost/*"],
+  // Requested from the userscript settings only for the sites a script needs.
+  optional_host_permissions: ["http://*/*", "https://*/*"],
 });
