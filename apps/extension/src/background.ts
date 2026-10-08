@@ -1,3 +1,7 @@
+import { chromeStore } from "./core/storage.ts";
+import { UserScriptManager } from "./plugins/userscripts/manager.ts";
+import { USERSCRIPTS_MESSAGE, type UserScriptsRequest } from "./plugins/userscripts/protocol.ts";
+
 // The agent lives in the side panel; the service worker opens it and cleans up after it.
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(console.error);
 
@@ -13,3 +17,32 @@ chrome.runtime.onConnect.addListener((port) => {
     for (const tabId of attached) chrome.debugger.detach({ tabId }).catch(() => {});
   });
 });
+
+// Native registrations run on future visits even when Relay's side panel is closed.
+const userscripts = new UserScriptManager(chromeStore("plugin:userscripts"));
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== USERSCRIPTS_MESSAGE) return;
+  // User scripts and web pages must never reach this management API.
+  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(""))) {
+    sendResponse({ ok: false, error: "Userscripts can only be managed from Relay." });
+    return;
+  }
+  userscripts.handle(message as UserScriptsRequest).then(
+    (value) => sendResponse({ ok: true, value }),
+    (error: unknown) =>
+      sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+  );
+  return true;
+});
+
+const syncUserScripts = () => {
+  void userscripts.handle({ type: USERSCRIPTS_MESSAGE, method: "sync" }).catch(console.error);
+};
+chrome.runtime.onInstalled.addListener(syncUserScripts);
+chrome.runtime.onStartup.addListener(syncUserScripts);
+chrome.permissions.onAdded.addListener(syncUserScripts);
+chrome.permissions.onRemoved.addListener(syncUserScripts);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes["relay:settings"]) syncUserScripts();
+});
+syncUserScripts();

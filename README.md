@@ -124,9 +124,24 @@ web page cannot use it. Other extensions installed in your browser could.
 You can turn the proxy off in settings. Relay then calls providers directly, which works only
 for APIs that allow browser origins.
 
-## Future features
+## Userscripts
 
-- Ability to add userscripts.
+Ask Relay to customize the page you are on, for example: “Create a userscript that hides
+the sidebar on this site.” The agent inspects the page and saves JavaScript scoped to that
+site or the pages you requested. Scripts run automatically on matching page loads, including
+when the Relay sidebar is closed.
+
+Open **Settings → Userscripts** to review or edit the code and matching pages, grant site
+access, turn a script off, or delete it. Site access is requested only when you click
+**Allow site access**. To let Chrome run userscripts, enable **Allow user scripts** in
+Relay's extension details at `chrome://extensions`, then reload Relay. Chrome versions
+before 138 use the **Developer mode** toggle instead. See the
+[Chrome userscripts documentation](https://developer.chrome.com/docs/extensions/reference/api/userScripts).
+
+Reload a matching page to run a new or edited script. Disabling or deleting a script stops
+future runs; reload already-open pages to clear changes it made. Scripts use standard browser
+JavaScript in an isolated userscript world; Puppeteer and Tampermonkey `GM_*` APIs are not
+available. Scripts are saved locally and restored after extension updates.
 
 ## Security notes
 
