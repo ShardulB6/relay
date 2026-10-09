@@ -140,8 +140,11 @@ export interface SessionAPI {
   readonly messages: readonly AgentMessage[];
   readonly isRunning: boolean;
   readonly model: Model<Api> | undefined;
-  /** Send a user message; steers the agent if it is already running. */
-  prompt(text: string): Promise<void>;
+  /**
+   * Send a user message; steers the agent if it is already running. Images are refused when
+   * the selected model does not accept image input (see `Model.input`).
+   */
+  prompt(text: string, images?: ImageContent[]): Promise<void>;
   abort(): void;
   /** Start a fresh session. */
   reset(): Promise<void>;

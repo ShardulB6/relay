@@ -175,6 +175,49 @@ describe("AgentSession", () => {
     expect(requests[0]!.at(-1)!.content).toMatch(/SHOUT$/);
   });
 
+  test("sends attached images with the user message when the model accepts them", async () => {
+    const { session, respond, requests } = await harness();
+    respond([fauxText("a cat")]);
+    const image = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
+
+    await session.prompt("what is this?", [image]);
+
+    expect(session.error).toBeUndefined();
+    const user = requests[0]!.at(-1)!;
+    expect(user.role).toBe("user");
+    expect(user.content).toEqual([
+      { type: "text", text: expect.stringMatching(/^<context>/) },
+      { type: "text", text: "what is this?" },
+      image,
+    ]);
+    // The transcript keeps the image for display and later requests.
+    expect(session.messages.find((m) => m.role === "user")).toMatchObject({
+      content: [{ type: "text", text: "what is this?" }, image],
+    });
+  });
+
+  test("an image-only prompt is sent and a text-only model refuses images", async () => {
+    const { session, respond, requests, models } = await harness();
+    respond([fauxText("ok")]);
+    const image = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
+
+    await session.prompt("", [image]);
+    expect(requests[0]!.at(-1)!.content).toEqual([
+      { type: "text", text: expect.stringMatching(/<\/context>\n\n$/) },
+      image,
+    ]);
+
+    const textOnly = fauxProvider({
+      provider: "faux",
+      models: [{ id: "faux-1", input: ["text"] }],
+    });
+    models.setProvider(textOnly.provider);
+    textOnly.setResponses([fauxAssistantMessage(fauxText("never"))]);
+    await session.prompt("look", [image]);
+    expect(session.error).toContain("does not accept images");
+    expect(textOnly.state.callCount).toBe(0);
+  });
+
   test("a failing plugin handler is reported and does not stop the run", async () => {
     const { session, respond, notices } = await harness([
       withPlugin((relay) => {

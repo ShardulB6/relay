@@ -176,16 +176,32 @@ function AssistantView({
 }
 
 function UserView({ message }: { message: Extract<AgentMessage, { role: "user" }> }) {
-  const content =
+  const blocks = typeof message.content === "string" ? [] : message.content;
+  const text =
     typeof message.content === "string"
       ? message.content
-      : message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+      : blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+  const images = blocks.filter((block) => block.type === "image");
   return (
     <Message align="end">
       <MessageContent>
-        <Bubble variant="secondary" align="end" className="max-w-[90%]">
-          <BubbleContent className="whitespace-pre-wrap">{content}</BubbleContent>
-        </Bubble>
+        {images.length > 0 ? (
+          <div className="flex flex-wrap justify-end gap-1.5">
+            {images.map((image, index) => (
+              <img
+                key={index}
+                src={`data:${image.mimeType};base64,${image.data}`}
+                alt={`Attached image ${index + 1}`}
+                className="max-h-40 max-w-[60%] rounded-lg border object-contain"
+              />
+            ))}
+          </div>
+        ) : null}
+        {text.trim() ? (
+          <Bubble variant="secondary" align="end" className="max-w-[90%]">
+            <BubbleContent className="whitespace-pre-wrap">{text}</BubbleContent>
+          </Bubble>
+        ) : null}
       </MessageContent>
     </Message>
   );

@@ -4,14 +4,41 @@ import {
   type Api,
   type AuthCheck,
   type AuthType,
+  type ImageContent,
   type Model,
   type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
-import { ArrowUpIcon, BrainIcon, SettingsIcon, SquareIcon, SquarePenIcon } from "lucide-react";
-import { useCallback, useEffect, useReducer, useState, type KeyboardEvent } from "react";
+import {
+  ArrowUpIcon,
+  BrainIcon,
+  ImagePlusIcon,
+  SettingsIcon,
+  SquareIcon,
+  SquarePenIcon,
+  XIcon,
+} from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type Dispatch,
+  type DragEvent,
+  type KeyboardEvent,
+  type SetStateAction,
+} from "react";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  Attachment,
+  AttachmentAction,
+  AttachmentActions,
+  AttachmentGroup,
+  AttachmentMedia,
+} from "@/components/ui/attachment";
 import { Button } from "@/components/ui/button";
 import {
   Empty,
@@ -42,7 +69,8 @@ import { cn } from "@/lib/utils";
 
 import type { RelayApp } from "../core/app.ts";
 import type { ProxyStatus } from "../core/proxy.ts";
-import { preferredModel } from "../core/session.ts";
+import { acceptsImages, preferredModel } from "../core/session.ts";
+import { IMAGE_TYPES, imageFiles, prepareImage } from "./images.ts";
 import { LoginDialog, SettingsView, type LoginDialogState } from "./settings.tsx";
 import { Transcript } from "./transcript.tsx";
 
@@ -229,29 +257,107 @@ function ReasoningPicker({ app }: { app: RelayApp }) {
   );
 }
 
+/** Pending images shown above the composer. */
+function Attachments({
+  images,
+  supported,
+  remove,
+}: {
+  images: readonly ImageContent[];
+  supported: boolean;
+  remove: (index: number) => void;
+}) {
+  if (images.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <AttachmentGroup>
+        {images.map((image, index) => (
+          <Attachment key={index} size="xs" state={supported ? "done" : "error"}>
+            <AttachmentMedia variant="image">
+              <img
+                src={`data:${image.mimeType};base64,${image.data}`}
+                alt={`Attached image ${index + 1}`}
+              />
+            </AttachmentMedia>
+            <AttachmentActions>
+              <AttachmentAction aria-label="Remove image" onClick={() => remove(index)}>
+                <XIcon />
+              </AttachmentAction>
+            </AttachmentActions>
+          </Attachment>
+        ))}
+      </AttachmentGroup>
+      {!supported ? (
+        <p className="text-xs text-destructive">
+          The selected model does not accept images. Remove them or pick another model.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function Composer({
   app,
   draft,
   setDraft,
+  images,
+  setImages,
 }: {
   app: RelayApp;
   draft: string;
   setDraft: (draft: string) => void;
+  images: ImageContent[];
+  setImages: Dispatch<SetStateAction<ImageContent[]>>;
 }) {
   const { host, session, ui } = app;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const supportsImages = acceptsImages(session.model);
 
   const prefix = /^\/(\S*)$/.exec(draft)?.[1];
   const commands =
     prefix === undefined ? [] : [...host.commands].filter(([name]) => name.startsWith(prefix));
 
+  const canSend = (draft.trim() || images.length > 0) && (images.length === 0 || supportsImages);
+
+  const attach = async (files: File[]) => {
+    if (files.length === 0) return;
+    if (!supportsImages) {
+      return ui.notify("The selected model does not accept images.", "error");
+    }
+    const added: ImageContent[] = [];
+    for (const file of files) {
+      try {
+        added.push(await prepareImage(file, session.model));
+      } catch (error) {
+        ui.notify(error instanceof Error ? error.message : String(error), "error");
+      }
+    }
+    if (added.length > 0) setImages((current) => [...current, ...added]);
+  };
+
+  const onPaste = (event: ClipboardEvent) => {
+    const files = imageFiles(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void attach(files);
+  };
+
+  const onDrop = (event: DragEvent) => {
+    const files = imageFiles(event.dataTransfer);
+    if (files.length === 0) return;
+    event.preventDefault();
+    void attach(files);
+  };
+
   const submit = async () => {
     const text = draft.trim();
-    if (!text) return;
-    setDraft("");
+    if (!canSend) return;
 
     const command = /^\/(\S+)\s*([\s\S]*)$/.exec(text);
     const handler = command && host.commands.get(command[1]!);
     if (handler) {
+      // Commands take text only; attached images stay for the next message.
+      setDraft("");
       try {
         await handler.handler(command[2] ?? "");
       } catch (error) {
@@ -259,7 +365,9 @@ function Composer({
       }
       return;
     }
-    await session.prompt(text);
+    setDraft("");
+    setImages([]);
+    await session.prompt(text, images);
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -271,6 +379,11 @@ function Composer({
 
   return (
     <div className="flex flex-col gap-2 p-2 pt-0">
+      <Attachments
+        images={images}
+        supported={supportsImages}
+        remove={(index) => setImages((current) => current.filter((_, i) => i !== index))}
+      />
       {commands.length > 0 ? (
         <ItemGroup className="gap-0! rounded-lg border p-1">
           {commands.map(([name, command]) => (
@@ -293,6 +406,10 @@ function Composer({
           event.preventDefault();
           void submit();
         }}
+        onDragOver={(event) => {
+          if (supportsImages && imageFiles(event.dataTransfer).length > 0) event.preventDefault();
+        }}
+        onDrop={onDrop}
       >
         {/* The group dims itself when anything inside is disabled; an empty draft only
             disables Send, so keep the field looking live. */}
@@ -309,9 +426,40 @@ function Composer({
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={onKeyDown}
+            onPaste={onPaste}
           />
           <InputGroupAddon align="block-end">
             <ReasoningPicker app={app} />
+            {supportsImages ? (
+              <>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept={IMAGE_TYPES.join(",")}
+                  multiple
+                  hidden
+                  onChange={(event) => {
+                    void attach([...(event.target.files ?? [])]);
+                    event.target.value = "";
+                  }}
+                />
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <InputGroupButton
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="Attach image"
+                        onClick={() => fileInput.current?.click()}
+                      />
+                    }
+                  >
+                    <ImagePlusIcon />
+                  </TooltipTrigger>
+                  <TooltipContent>Attach an image (or paste one)</TooltipContent>
+                </Tooltip>
+              </>
+            ) : null}
             <div className="ml-auto flex items-center gap-1">
               {session.isRunning ? (
                 <InputGroupButton
@@ -328,7 +476,7 @@ function Composer({
                 variant="default"
                 size="icon-xs"
                 aria-label="Send"
-                disabled={!draft.trim()}
+                disabled={!canSend}
               >
                 <ArrowUpIcon />
               </InputGroupButton>
@@ -346,12 +494,16 @@ function Chat({
   openSettings,
   draft,
   setDraft,
+  images,
+  setImages,
 }: {
   app: RelayApp;
   available: readonly Model<Api>[];
   openSettings: () => void;
   draft: string;
   setDraft: (draft: string) => void;
+  images: ImageContent[];
+  setImages: Dispatch<SetStateAction<ImageContent[]>>;
 }) {
   const { session } = app;
   const isEmpty = session.messages.length === 0 && !session.isRunning && !session.error;
@@ -389,7 +541,7 @@ function Chat({
           </AlertDescription>
         </Alert>
       ) : null}
-      <Composer app={app} draft={draft} setDraft={setDraft} />
+      <Composer app={app} draft={draft} setDraft={setDraft} images={images} setImages={setImages} />
     </>
   );
 }
@@ -398,6 +550,7 @@ export function App({ app }: { app: RelayApp }) {
   const [view, setView] = useState<"chat" | "settings">("chat");
   // Kept here so an unsent message survives a visit to settings.
   const [draft, setDraft] = useState("");
+  const [images, setImages] = useState<ImageContent[]>([]);
   const [dialog, setDialog] = useState<LoginDialogState>();
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   const { auth, available } = useAuth(app);
@@ -506,6 +659,8 @@ export function App({ app }: { app: RelayApp }) {
             openSettings={() => setView("settings")}
             draft={draft}
             setDraft={setDraft}
+            images={images}
+            setImages={setImages}
           />
         )}
       </div>

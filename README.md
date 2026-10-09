@@ -46,6 +46,8 @@ pnpm proxy        # runs the Relay Proxy app (tauri dev)
    `apps/extension/dist`.
 2. Click the Relay toolbar button to open the side panel.
 3. Open **Settings** and connect a provider. Then pick a model in the header and start asking.
+   With a model that accepts images, paste, drop or attach PNG, JPEG, GIF or WebP files to
+   send them along with your message. Large images are downscaled before sending.
 
 | Command                           | Does                                                                         |
 | --------------------------------- | ---------------------------------------------------------------------------- |
