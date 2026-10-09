@@ -1,7 +1,8 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { storage } from "@wxt-dev/storage";
+import { atom } from "jotai";
 
-import { Emitter } from "./events.ts";
-import type { KeyValueStore } from "./storage.ts";
+import { storageAtom } from "./storage.ts";
 
 export interface Settings {
   /** Base URL of the Relay Proxy app. */
@@ -16,33 +17,18 @@ export interface Settings {
 
 export const DEFAULT_PROXY_URL = "http://127.0.0.1:19790";
 
-const DEFAULTS: Settings = {
-  proxyUrl: DEFAULT_PROXY_URL,
-  useProxy: true,
-  thinkingLevel: "medium",
-  disabledPlugins: [],
-};
+export const settingsItem = storage.defineItem<Settings>("local:relay:settings", {
+  fallback: {
+    proxyUrl: DEFAULT_PROXY_URL,
+    useProxy: true,
+    thinkingLevel: "medium",
+    disabledPlugins: [],
+  },
+});
 
-export class SettingsStore {
-  readonly onChange = new Emitter<Settings>();
-  #value: Settings = DEFAULTS;
-  #store: KeyValueStore;
+export const settingsAtom = storageAtom(settingsItem);
 
-  constructor(store: KeyValueStore) {
-    this.#store = store;
-  }
-
-  get value(): Settings {
-    return this.#value;
-  }
-
-  async load(): Promise<void> {
-    this.#value = (await this.#store.get<Settings>("settings")) ?? structuredClone(DEFAULTS);
-  }
-
-  async update(patch: Partial<Settings>): Promise<void> {
-    this.#value = { ...this.#value, ...patch };
-    await this.#store.set("settings", this.#value);
-    this.onChange.emit(this.#value);
-  }
-}
+/** Merge a patch into the settings. */
+export const updateSettingsAtom = atom(null, (get, set, patch: Partial<Settings>) =>
+  set(settingsAtom, { ...get(settingsAtom), ...patch }),
+);

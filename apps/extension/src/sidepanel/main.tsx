@@ -1,5 +1,6 @@
 import "./style.css";
 
+import { Provider } from "jotai";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -16,7 +17,9 @@ try {
   const app = await createApp(plugins);
   root.render(
     <StrictMode>
-      <App app={app} />
+      <Provider store={app.store}>
+        <App app={app} />
+      </Provider>
     </StrictMode>,
   );
 } catch (error) {

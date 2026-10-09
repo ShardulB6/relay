@@ -1,5 +1,7 @@
+import type { Store } from "jotai";
+
 import { Emitter } from "./events.ts";
-import type { SettingsStore } from "./settings.ts";
+import { settingsAtom } from "./settings.ts";
 
 export type ProxyStatus = "off" | "connecting" | "connected" | "unreachable";
 
@@ -30,14 +32,14 @@ function describeBrowser() {
 export class ProxyClient {
   readonly onStatus = new Emitter<ProxyStatus>();
   readonly clientId = crypto.randomUUID();
-  #settings: SettingsStore;
+  #store: Store;
   #status: ProxyStatus = "off";
   #socket?: WebSocket;
   #retry?: ReturnType<typeof setTimeout>;
   #target = "";
 
-  constructor(settings: SettingsStore) {
-    this.#settings = settings;
+  constructor(store: Store) {
+    this.#store = store;
   }
 
   get status(): ProxyStatus {
@@ -46,12 +48,12 @@ export class ProxyClient {
 
   /** Open the presence connection and keep it in sync with settings. */
   start(): void {
-    this.#settings.onChange.on(() => this.#sync());
+    this.#store.sub(settingsAtom, () => this.#sync());
     this.#sync();
   }
 
   readonly fetch: typeof fetch = async (input, init) => {
-    const { useProxy, proxyUrl } = this.#settings.value;
+    const { useProxy, proxyUrl } = this.#store.get(settingsAtom);
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (!useProxy || !/^https?:/i.test(url) || url.startsWith(proxyUrl)) return fetch(input, init);
 
@@ -81,7 +83,7 @@ export class ProxyClient {
   }
 
   #sync() {
-    const { useProxy, proxyUrl } = this.#settings.value;
+    const { useProxy, proxyUrl } = this.#store.get(settingsAtom);
     const target = useProxy ? proxyUrl : "";
     if (target === this.#target) return;
     this.#target = target;

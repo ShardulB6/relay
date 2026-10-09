@@ -1,13 +1,13 @@
-import type { Settings } from "../../core/settings.ts";
-import type { KeyValueStore } from "../../core/storage.ts";
-import type {
-  RunAt,
-  SaveUserScript,
-  UserScript,
-  UserScriptDetails,
-  UserScriptSummary,
-  UserScriptsRequest,
-  UserScriptsStatus,
+import { settingsItem } from "../../core/settings.ts";
+import {
+  userScriptsItem,
+  type RunAt,
+  type SaveUserScript,
+  type UserScript,
+  type UserScriptDetails,
+  type UserScriptSummary,
+  type UserScriptsRequest,
+  type UserScriptsStatus,
 } from "./protocol.ts";
 
 const ID_PREFIX = "relay-userscript-";
@@ -90,16 +90,8 @@ function sameRegistration(a: Registration, b: Registration): boolean {
 
 /** All reads and writes run in the service worker, serialized across side panels. */
 export class UserScriptManager {
-  #store: KeyValueStore;
-  #settings: KeyValueStore;
   #queue: Promise<unknown> = Promise.resolve();
   #errors = new Map<string, string>();
-
-  /** `settings` is Relay's own store, read for the plugin's enabled state. */
-  constructor(store: KeyValueStore, settings: KeyValueStore) {
-    this.#store = store;
-    this.#settings = settings;
-  }
 
   handle(request: UserScriptsRequest): Promise<unknown> {
     const task = this.#queue.then(() => this.#handle(request));
@@ -107,8 +99,8 @@ export class UserScriptManager {
     return task;
   }
 
-  async #scripts(): Promise<UserScript[]> {
-    return (await this.#store.get<UserScript[]>("scripts")) ?? [];
+  #scripts(): Promise<UserScript[]> {
+    return userScriptsItem.getValue();
   }
 
   async #registered(): Promise<RegisteredState> {
@@ -121,8 +113,7 @@ export class UserScriptManager {
   }
 
   async #pluginEnabled(): Promise<boolean> {
-    const settings = await this.#settings.get<Settings>("settings");
-    return !settings?.disabledPlugins.includes("userscripts");
+    return !(await settingsItem.getValue()).disabledPlugins.includes("userscripts");
   }
 
   #hasAccess(script: UserScript): Promise<boolean> {
@@ -223,8 +214,7 @@ export class UserScriptManager {
     ) {
       await this.#apply(script, registered.scripts);
     }
-    await this.#store.set(
-      "scripts",
+    await userScriptsItem.setValue(
       previous ? scripts.map((s) => (s.id === script.id ? script : s)) : [...scripts, script],
     );
     this.#errors.delete(script.id);
@@ -267,10 +257,7 @@ export class UserScriptManager {
         if (registered.scripts.some((script) => script.id === request.id)) {
           await chrome.userScripts.unregister({ ids: [request.id] });
         }
-        await this.#store.set(
-          "scripts",
-          scripts.filter((script) => script.id !== request.id),
-        );
+        await userScriptsItem.setValue(scripts.filter((script) => script.id !== request.id));
         this.#errors.delete(request.id);
         return {
           removed: request.id,
