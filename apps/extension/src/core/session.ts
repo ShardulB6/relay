@@ -2,9 +2,11 @@ import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
 import {
   clampThinkingLevel,
   type Api,
+  type ImageContent,
   type Message,
   type Model,
   type MutableModels,
+  type UserMessage,
 } from "@earendil-works/pi-ai";
 
 import { Emitter } from "./events.ts";
@@ -33,6 +35,24 @@ You work in their real browser: their open tabs, their logged-in sessions, their
 const PREFERRED_MODELS: Record<string, string> = {
   openai: "gpt-6.1-sol",
 };
+
+const IMAGES_UNSUPPORTED =
+  "The selected model does not accept images. Remove them or pick another model.";
+
+export function acceptsImages(model: Model<Api> | undefined): boolean {
+  return model?.input.includes("image") ?? false;
+}
+
+/** A user turn: plain text when there are no images, so text-only transcripts stay unchanged. */
+function userMessage(text: string, images: ImageContent[]): UserMessage {
+  const timestamp = Date.now();
+  if (images.length === 0) return { role: "user", content: text, timestamp };
+  return {
+    role: "user",
+    content: [...(text.trim() ? [{ type: "text" as const, text }] : []), ...images],
+    timestamp,
+  };
+}
 
 /** The model to default to out of `models`: a provider's preferred one, or else the first. */
 export function preferredModel(models: readonly Model<Api>[]): Model<Api> | undefined {
@@ -124,25 +144,33 @@ export class AgentSession implements SessionAPI {
     this.onChange.emit();
   }
 
-  async prompt(text: string): Promise<void> {
+  async prompt(text: string, images: ImageContent[] = []): Promise<void> {
     const input = await this.#deps.host.input(text);
-    if (input.handled || !input.text.trim()) return;
+    if (input.handled || (!input.text.trim() && images.length === 0)) return;
 
     if (this.isRunning) {
-      this.#agent?.steer({ role: "user", content: input.text, timestamp: Date.now() });
+      if (images.length > 0 && !acceptsImages(this.model)) {
+        this.error = IMAGES_UNSUPPORTED;
+        this.onChange.emit();
+        return;
+      }
+      this.#agent?.steer(userMessage(input.text, images));
       return;
     }
 
     this.error = undefined;
     try {
       const agent = await this.#ensureAgent();
+      if (images.length > 0 && !acceptsImages(agent.state.model)) {
+        throw new Error(IMAGES_UNSUPPORTED);
+      }
       const context = [
         `Current time: ${new Date().toString()}`,
         ...(await this.#deps.host.beforeAgentStart(input.text)),
       ];
       await agent.prompt([
         { role: "context", text: context.join("\n"), timestamp: Date.now() },
-        { role: "user", content: input.text, timestamp: Date.now() },
+        userMessage(input.text, images),
       ]);
     } catch (error) {
       this.error = error instanceof Error ? error.message : String(error);
