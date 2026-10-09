@@ -3,33 +3,34 @@
 An AI agent in your browser's sidebar, built to be extended. Relay follows the design of
 [pi](https://pi.dev): a small core, and everything else as plugins.
 
-- **Code mode.** The agent has one tool, `execute`. It writes Puppeteer scripts that run against
-  your real tabs, instead of calling a fixed set of click/type tools.
+- **Code mode.** The agent has one tool, `execute`. It writes scripts that call browser tools
+  (`tools.page.click(...)`, `tools.tabs.open(...)`) against your real tabs, so one call can chain
+  many actions instead of one model turn per click.
 - **The agent loop runs in the side panel**, on pi's own `pi-agent-core` and `pi-ai` packages.
 - **A small desktop app (Tauri) acts as the proxy** for model requests and shows which browsers
   are connected.
-- **Plugins** add tools, script APIs, slash commands, model providers, prompt text, UI and hooks.
+- **Plugins** add tools, script tools, slash commands, model providers, prompt text, UI and hooks.
 
 ```text
 ┌──────────────── Chromium browser ─────────────────┐        ┌──── Relay Proxy app ────┐
 │ side panel (extension page)                       │  HTTP  │ 127.0.0.1:19790          │
 │   agent loop · plugins · credentials · UI ────────┼───────▶│ /proxy   → provider API  │
-│        │ MessagePort                              │   WS   │ /connect → browser list  │
-│   sandbox frame: Puppeteer + model-written script │◀──────▶│                          │
-│        │ CDP, piped through chrome.debugger       │        └──────────────────────────┘
+│   script interpreter → tools → Puppeteer          │   WS   │ /connect → browser list  │
+│        │ CDP through chrome.debugger              │◀──────▶│                          │
+│        ▼                                          │        └──────────────────────────┘
 │   your tabs                                       │
 └───────────────────────────────────────────────────┘
 ```
 
 ## Layout
 
-| Path                     | What                                                                                                      |
-| ------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `apps/extension`         | The MV3 extension: side panel (React with shadcn/ui), script sandbox, built-in plugins. Vite+ with CRXJS. |
-| `apps/extension/plugins` | Your plugins. See [plugins/README.md](apps/extension/plugins/README.md).                                  |
-| `apps/proxy`             | The Tauri app. Its window UI is a Vite+ app in `src/`.                                                    |
-| `apps/proxy/core`        | The proxy server as a plain Rust crate, with tests and a headless binary.                                 |
-| `apps/proxy/src-tauri`   | The Tauri shell around the core.                                                                          |
+| Path                     | What                                                                                      |
+| ------------------------ | ----------------------------------------------------------------------------------------- |
+| `apps/extension`         | The MV3 extension: side panel (React with shadcn/ui), built-in plugins. Vite+ with CRXJS. |
+| `apps/extension/plugins` | Your plugins. See [plugins/README.md](apps/extension/plugins/README.md).                  |
+| `apps/proxy`             | The Tauri app. Its window UI is a Vite+ app in `src/`.                                    |
+| `apps/proxy/core`        | The proxy server as a plain Rust crate, with tests and a headless binary.                 |
+| `apps/proxy/src-tauri`   | The Tauri shell around the core.                                                          |
 
 ## Getting started
 
@@ -97,20 +98,23 @@ and `createProvider()` covers any OpenAI- or Anthropic-compatible endpoint.
 
 ## How browser control works
 
-Chrome extension pages may not evaluate strings as code, and Playwright cannot run in a browser.
-Relay therefore runs model-written scripts in a **sandboxed extension page**, the one place an
-extension is allowed to use `new Function`. Inside it runs `puppeteer-core`, which is the closest
-thing to Playwright that works in a browser. Its DevTools-protocol traffic is piped to the side
-panel, which forwards it to the tab through `chrome.debugger`.
+Chrome extension pages may not evaluate strings as code, so Relay does not run model-written
+scripts as JavaScript. [`@opencode/codemode`](https://www.npmjs.com/package/@opencode/codemode)
+interprets them instead: a JavaScript subset (functions, destructuring, control flow, `await`,
+standard built-ins, no classes) whose only way out is the `tools.*` functions the host provides,
+plus `sleep()` and `console.log()`. Values cross that boundary as JSON, and tool inputs are
+validated against their schemas.
 
-Scripts get `page` (the tab you are looking at), `tabs`, `snapshot()` / `ref()` for reading a page
-and acting on what was read, `screenshot()`, a persistent `state` object, and any API a plugin
-registers. The full contract the model sees is in
+The browser tools run in the side panel on `puppeteer-core`, connected to each tab through
+`chrome.debugger`: `tools.tabs.*` lists and opens tabs, and `tools.page.*` takes a text
+`snapshot()` whose refs (`e12`) other tools target, clicks, fills, presses keys, evaluates an
+expression in the page, waits, and takes screenshots. Plugins add their own namespaces. The model
+sees signatures generated from the tool schemas, next to the guidance in
 [`src/plugins/browser/prompt.ts`](apps/extension/src/plugins/browser/prompt.ts).
 
-The sandbox has no access to `chrome.*` APIs or to extension storage, so a script cannot read
-your stored credentials. While the agent works, Chrome shows its "started debugging this browser"
-banner; Relay detaches when the agent is idle.
+A script can do only what those tools allow, so it cannot read your stored credentials. While
+the agent works, Chrome shows its "started debugging this browser" banner; Relay detaches when
+the agent is idle.
 
 ## The proxy
 
@@ -141,7 +145,7 @@ Relay's extension details at `chrome://extensions`, then reload Relay. See the
 
 Reload a matching page to run a new or edited script. Disabling or deleting a script stops
 future runs; reload already-open pages to clear changes it made. Scripts use standard browser
-JavaScript in an isolated userscript world; Puppeteer and Tampermonkey `GM_*` APIs are not
+JavaScript in an isolated userscript world; Relay script tools and Tampermonkey `GM_*` APIs are not
 available. Scripts are saved locally and restored after extension updates.
 
 ## Security notes

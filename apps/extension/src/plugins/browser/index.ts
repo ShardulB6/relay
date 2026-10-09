@@ -1,45 +1,51 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type, type ImageContent, type TextContent } from "@earendil-works/pi-ai";
+import { CodeMode, Extension } from "@opencode/codemode";
+import { Effect } from "effect";
 
 import { definePlugin } from "../../core/plugin.ts";
-import { pluginApisPrompt, SCRIPTING_PROMPT } from "./prompt.ts";
-import type { ExecResult } from "./protocol.ts";
-import { ScriptRuntime } from "./runtime.ts";
+import { SCRIPTING_PROMPT, scriptToolsPrompt } from "./prompt.ts";
+import { AttachedTabs } from "./tabs.ts";
+import { browserApis } from "./tools.ts";
 import { renderExecute } from "./view.tsx";
 
-const MAX_LOG_CHARS = 8000;
+const DEFAULT_TIMEOUT_MS = 60_000;
+/** Budget for the script's result and console output together. */
+const MAX_OUTPUT_BYTES = 30_000;
 
-function formatResult(result: ExecResult, acceptsImages: boolean): (TextContent | ImageContent)[] {
+const timers = Extension.make({
+  name: "timers",
+  globals: { sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) },
+});
+
+function describe(diagnostic: CodeMode.Diagnostic): string {
+  const hints = (diagnostic.suggestions ?? []).filter((hint) => !diagnostic.message.includes(hint));
+  return [`${diagnostic.kind}: ${diagnostic.message}`, ...hints].join("\n");
+}
+
+function formatResult(result: CodeMode.Result): string {
   const parts: string[] = [];
-  if (result.logs.length > 0) {
-    const logs = result.logs.join("\n");
-    parts.push(
-      `Console:\n${logs.length > MAX_LOG_CHARS ? `${logs.slice(0, MAX_LOG_CHARS)}\n… [truncated]` : logs}`,
-    );
+  if (result.logs?.length) parts.push(`Console:\n${result.logs.join("\n")}`);
+  if (result.ok) {
+    const value = result.value;
+    parts.push(`Result:\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}`);
+    if (result.warnings?.length) {
+      parts.push(`Warnings:\n${result.warnings.map(describe).join("\n")}`);
+    }
+  } else {
+    parts.push(`Error:\n${describe(result.error)}`);
   }
-  parts.push(result.ok ? `Result:\n${result.value}` : `Error:\n${result.error}`);
-
-  const content: (TextContent | ImageContent)[] = [];
-  if (result.images.length > 0 && !acceptsImages) {
-    parts.push(
-      `(${result.images.length} image(s) omitted: the current model does not accept images. Read the page as text instead.)`,
-    );
-  }
-  content.push({ type: "text", text: parts.join("\n\n") });
-  if (acceptsImages) {
-    for (const image of result.images) content.push({ type: "image", ...image });
-  }
-  return content;
+  return parts.join("\n\n");
 }
 
 /**
- * Code-mode browser control: instead of one tool per action, the model writes Puppeteer scripts
- * that run in a sandboxed frame and drive tabs through chrome.debugger.
+ * Code-mode browser control: instead of one tool per action, the model writes a script that
+ * calls browser and plugin tools. @opencode/codemode interprets it, so no eval is needed.
  */
 export default definePlugin({
   id: "browser",
   name: "Browser scripting",
-  description: "Lets the agent control tabs by writing Puppeteer scripts (the execute tool).",
+  description: "Lets the agent control tabs by writing scripts (the execute tool).",
   setup(relay) {
     // If the side panel closes mid-run, nothing in this page gets to detach the debugger, so
     // the service worker is told which tabs are attached and detaches them when the port drops.
@@ -61,26 +67,32 @@ export default definePlugin({
       if (attached.length > 0) report();
     }, 20_000);
 
-    const runtime = new ScriptRuntime(
-      () => relay.scriptApis,
-      (tabIds) => {
-        attached = tabIds;
-        report();
-      },
-    );
-    window.addEventListener("pagehide", () => runtime.detachAll());
+    const tabs = new AttachedTabs((tabIds) => {
+      attached = tabIds;
+      report();
+    });
+    window.addEventListener("pagehide", () => tabs.detachAll());
+
+    const scriptApis = (context: Parameters<typeof browserApis>[0]) =>
+      Object.fromEntries(
+        [...browserApis(context), ...relay.scriptApis].map((api) => [api.name, api.tools]),
+      );
 
     relay.registerPromptSection({ id: "browser", order: 10, content: SCRIPTING_PROMPT });
     relay.registerPromptSection({
-      id: "browser-plugin-apis",
+      id: "browser-script-tools",
       order: 11,
-      content: () => pluginApisPrompt(relay.scriptApis),
+      content: () =>
+        scriptToolsPrompt([
+          ...browserApis({ tabs, activeTabId: undefined, images: [] }),
+          ...relay.scriptApis,
+        ]),
     });
 
     const parameters = Type.Object({
       code: Type.String({
         description:
-          "JavaScript to run. Top-level await is available. A single expression returns its value; longer scripts need `return`.",
+          "Script to run. Top-level await is available. The final expression is the result, or use `return`.",
       }),
       timeoutMs: Type.Optional(
         Type.Number({ description: "Time limit in milliseconds. Default 60000." }),
@@ -90,22 +102,35 @@ export default definePlugin({
       name: "execute",
       label: "Run script",
       description:
-        "Run JavaScript in the browser scripting sandbox to inspect and control the user's tabs. See the Browser scripting section for the available globals.",
+        "Run a script that inspects and controls the user's tabs through tools.*. See the Browser scripting section.",
       parameters,
       executionMode: "sequential",
-      async execute(_toolCallId, params, signal, onUpdate) {
-        const result = await runtime.execute(params.code, {
-          signal,
-          timeoutMs: params.timeoutMs,
-          onLog: (line) => onUpdate?.({ content: [{ type: "text", text: line }], details: {} }),
+      async execute(_toolCallId, params, signal) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        const images: ImageContent[] = [];
+        const runtime = CodeMode.make({
+          tools: scriptApis({ tabs, activeTabId: tab?.id, images }),
+          extensions: [timers],
+          limits: {
+            timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+            maxOutputBytes: MAX_OUTPUT_BYTES,
+          },
         });
+        const result = await Effect.runPromise(runtime.execute(params.code), { signal });
+        const text = formatResult(result);
+        // Thrown errors reach the model as an error result.
+        if (!result.ok) throw new Error(text);
+
         const acceptsImages = relay.session.model?.input.includes("image") ?? false;
-        const content = formatResult(result, acceptsImages);
-        if (!result.ok) {
-          // Thrown errors reach the model as an error result.
-          throw new Error(content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n"));
-        }
-        return { content, details: { logs: result.logs.length, images: result.images.length } };
+        const omitted =
+          images.length > 0 && !acceptsImages
+            ? `\n\n(${images.length} image(s) omitted: the current model does not accept images. Read the page as text instead.)`
+            : "";
+        const content: (TextContent | ImageContent)[] = [
+          { type: "text", text: text + omitted },
+          ...(acceptsImages ? images : []),
+        ];
+        return { content, details: { toolCalls: result.toolCalls.length, images: images.length } };
       },
     };
     relay.registerTool(execute);
@@ -119,9 +144,6 @@ export default definePlugin({
     });
 
     // Stop debugging tabs once the agent is idle so the browser's debugging banner goes away.
-    relay.on("agent_end", () => runtime.detachAll());
-    relay.on("session_start", ({ reason }) => {
-      if (reason === "new") runtime.reset();
-    });
+    relay.on("agent_end", () => tabs.detachAll());
   },
 });

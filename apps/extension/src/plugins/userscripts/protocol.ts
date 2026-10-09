@@ -29,7 +29,7 @@ export interface SaveUserScript {
   description?: string;
   code: string;
   /** Defaults to the active tab's site for a new script. */
-  matches?: string[];
+  matches?: readonly string[];
   runAt?: RunAt;
   enabled?: boolean;
 }

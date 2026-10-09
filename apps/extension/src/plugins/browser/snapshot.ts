@@ -242,7 +242,7 @@ export function snapshotInPage(options: SnapshotOptions): string {
   flushText();
   if (truncated) {
     lines.push(
-      `… snapshot truncated at ${maxChars} characters. Narrow it with snapshot({ within: "<css selector>" }) or snapshot({ interactiveOnly: true }).`,
+      `… snapshot truncated at ${maxChars} characters. Narrow it with tools.page.snapshot({ within: "<css selector>" }) or tools.page.snapshot({ interactiveOnly: true }).`,
     );
   }
   return lines.join("\n");

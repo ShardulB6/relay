@@ -30,7 +30,7 @@ references. `notes/` in this folder is a small complete example.
 | ------------------------------------------------ | --------------------------------------------------------------------------------- |
 | `relay.on(event, handler)`                       | React to agent events, or change behavior through hooks (below).                  |
 | `relay.registerTool(tool)`                       | Add a tool the model can call directly.                                           |
-| `relay.registerScriptApi(api)`                   | Add a global to the model's browser scripts, e.g. `notes.add(...)`.               |
+| `relay.registerScriptApi(api)`                   | Add tools to the model's scripts, e.g. `tools.notes.add({ text })`.               |
 | `relay.registerCommand(name, command)`           | Add a `/name` command to the composer.                                            |
 | `relay.registerProvider(provider)`               | Add a model provider (build one with `createProvider`).                           |
 | `relay.registerPromptSection(section)`           | Add text to the system prompt.                                                    |
@@ -85,16 +85,35 @@ The renderer is called while the transcript renders. Return an element of your o
 (`<Lookup {...context} />`) if you need hooks. The components already installed are in
 `src/components/ui`; add another with `pnpm dlx shadcn@latest add <name>` from `apps/extension`.
 
-## Tools or script APIs?
+## Tools or script tools?
 
-Relay is code-mode first: the model has one tool, `execute`, and writes scripts against globals
-(`page`, `snapshot()`, `tabs`, ...). To give the agent a new capability, prefer a **script API**:
-the model can then combine it with browser actions inside one script.
+Relay is code-mode first: the model has one tool, `execute`, and writes scripts that call
+`tools.page.*`, `tools.tabs.*` and the tools plugins add. To give the agent a new capability,
+prefer a **script API**: the model can then combine it with browser actions inside one script.
 
-Script API methods run in the side panel, where `chrome.*` APIs are available, while the model's
-script runs in a sandboxed frame. Arguments and return values are copied between the two, so they
-must be plain data (no functions, DOM nodes or Puppeteer handles). The `description` is the only
-documentation the model gets, so include each method's signature.
+```ts
+import { Schema, scriptTool } from "@relay/sdk";
+
+relay.registerScriptApi({
+  name: "weather",
+  description: "Current weather.",
+  tools: {
+    now: scriptTool({
+      description: "Weather in a city.",
+      input: Schema.Struct({ city: Schema.String }),
+      output: Schema.Struct({ tempC: Schema.Finite, summary: Schema.String }),
+      execute: async ({ city }) => lookup(city),
+    }),
+  },
+});
+```
+
+Script tools run in the side panel, where `chrome.*` APIs are available. Inputs and results cross
+into the script as JSON. Inputs are validated against the `input` schema, and the model sees a
+TypeScript signature generated from both schemas next to the `description`s, so describe what
+each tool does rather than its arguments. Use `Schema.Finite` rather than `Schema.Number` for
+numbers unless `Infinity`/`NaN` can occur. An error thrown by `execute` reaches the script as an
+exception with the same message.
 
 Register a **tool** when the capability has nothing to do with scripting, or when its result
 should be something other than text (tools may return images).
