@@ -37,7 +37,7 @@ export class SettingsStore {
   }
 
   async load(): Promise<void> {
-    this.#value = { ...DEFAULTS, ...(await this.#store.get<Partial<Settings>>("settings")) };
+    this.#value = (await this.#store.get<Settings>("settings")) ?? structuredClone(DEFAULTS);
   }
 
   async update(patch: Partial<Settings>): Promise<void> {

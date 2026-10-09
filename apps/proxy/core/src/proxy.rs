@@ -234,9 +234,10 @@ pub(crate) async fn connect(
 /// Keeps one side panel listed for as long as its socket stays open.
 async fn presence(mut socket: WebSocket, state: Arc<ProxyState>, origin: String) {
     let hello = match tokio::time::timeout(HELLO_TIMEOUT, socket.recv()).await {
-        Ok(Some(Ok(Message::Text(text)))) => {
-            serde_json::from_str::<Hello>(&text).unwrap_or_default()
-        }
+        Ok(Some(Ok(Message::Text(text)))) => match serde_json::from_str::<Hello>(&text) {
+            Ok(hello) => hello,
+            Err(_) => return,
+        },
         _ => return,
     };
     let id = state.connected(hello, origin);

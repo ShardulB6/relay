@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
+import { SettingsStore } from "../../core/settings.ts";
 import { memoryStore } from "../../core/storage.ts";
 import { UserScriptManager, permissionOrigins, siteMatch, validateMatches } from "./manager.ts";
 import {
@@ -198,10 +199,11 @@ test("removes registrations on permission revocation and plugin disable, then re
   origins.add("https://example.com/*");
   await sync();
   expect(registrations.has(saved.id)).toBe(true);
-  await settings.set("settings", { disabledPlugins: ["userscripts"] });
+  const settingsStore = new SettingsStore(settings);
+  await settingsStore.update({ disabledPlugins: ["userscripts"] });
   await sync();
   expect(registrations.has(saved.id)).toBe(false);
-  await settings.set("settings", { disabledPlugins: [] });
+  await settingsStore.update({ disabledPlugins: [] });
   await sync();
   expect(registrations.has(saved.id)).toBe(true);
 });

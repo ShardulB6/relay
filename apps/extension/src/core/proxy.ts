@@ -6,19 +6,19 @@ export type ProxyStatus = "off" | "connecting" | "connected" | "unreachable";
 const RECONNECT_MS = 3000;
 
 interface UserAgentData {
-  brands?: { brand: string; version: string }[];
-  platform?: string;
+  brands: { brand: string; version: string }[];
+  platform: string;
 }
 
 function describeBrowser() {
-  const data = (navigator as Navigator & { userAgentData?: UserAgentData }).userAgentData;
+  const data = (navigator as Navigator & { userAgentData: UserAgentData }).userAgentData;
   const brand =
-    data?.brands?.find(({ brand }) => !/not.?a.?brand|^chromium$/i.test(brand)) ??
-    data?.brands?.find(({ brand }) => /chromium/i.test(brand));
+    data.brands.find(({ brand }) => !/not.?a.?brand|^chromium$/i.test(brand)) ??
+    data.brands.find(({ brand }) => /chromium/i.test(brand));
   return {
     browser: brand?.brand ?? "Chromium",
     browserVersion: brand?.version ?? "",
-    platform: data?.platform ?? navigator.platform,
+    platform: data.platform,
   };
 }
 

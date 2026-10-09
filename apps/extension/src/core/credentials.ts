@@ -5,13 +5,12 @@ import type { KeyValueStore } from "./storage.ts";
 
 /**
  * Provider credentials (API keys, OAuth tokens) kept in extension storage, one per provider.
- * Writes are serialized per provider; when the Web Locks API is available the lock also holds
- * across side panels in other windows, so two panels never refresh the same token at once.
+ * Writes are serialized per provider with the Web Locks API across side panels in other
+ * windows, so two panels never refresh the same token at once.
  */
 export class StoredCredentials implements CredentialStore {
   readonly onChange = new Emitter<string>();
   #store: KeyValueStore;
-  #chains = new Map<string, Promise<unknown>>();
 
   constructor(store: KeyValueStore) {
     this.#store = store;
@@ -52,16 +51,6 @@ export class StoredCredentials implements CredentialStore {
   }
 
   #exclusive<T>(providerId: string, task: () => Promise<T>): Promise<T> {
-    const locked = () =>
-      typeof navigator !== "undefined" && navigator.locks
-        ? (navigator.locks.request(`relay-credential:${providerId}`, task) as Promise<T>)
-        : task();
-    const previous = this.#chains.get(providerId) ?? Promise.resolve();
-    const next = previous.then(locked, locked);
-    this.#chains.set(
-      providerId,
-      next.catch(() => {}),
-    );
-    return next;
+    return navigator.locks.request(`relay-credential:${providerId}`, task);
   }
 }

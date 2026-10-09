@@ -21,7 +21,7 @@ interface RegisteredState {
 }
 
 export const USER_SCRIPTS_SETUP =
-  'Enable "Allow user scripts" in Relay’s extension details (chrome://extensions), then reload Relay. In Chrome versions before 138, enable Developer mode instead.';
+  'Enable "Allow user scripts" in Relay’s extension details (chrome://extensions), then reload Relay.';
 
 /** Only HTTP(S) match patterns are accepted; `<all_urls>` and other schemes are rejected. */
 export function validateMatches(value: unknown): string[] {
@@ -121,8 +121,8 @@ export class UserScriptManager {
   }
 
   async #pluginEnabled(): Promise<boolean> {
-    const settings = await this.#settings.get<Partial<Settings>>("settings");
-    return !settings?.disabledPlugins?.includes("userscripts");
+    const settings = await this.#settings.get<Settings>("settings");
+    return !settings?.disabledPlugins.includes("userscripts");
   }
 
   #hasAccess(script: UserScript): Promise<boolean> {

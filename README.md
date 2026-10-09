@@ -33,7 +33,7 @@ An AI agent in your browser's sidebar, built to be extended. Relay follows the d
 
 ## Getting started
 
-Requirements: Node, pnpm, a Chromium-family browser, and for the proxy app
+Requirements: Node, pnpm, a Chromium-family browser (Chrome 138 or newer), and for the proxy app
 [Rust and the Tauri prerequisites](https://tauri.app/start/prerequisites/).
 
 ```bash
@@ -136,8 +136,7 @@ when the Relay sidebar is closed.
 Open **Settings → Userscripts** to review or edit the code and matching pages, grant site
 access, turn a script off, or delete it. Site access is requested only when you click
 **Allow site access**. To let Chrome run userscripts, enable **Allow user scripts** in
-Relay's extension details at `chrome://extensions`, then reload Relay. Chrome versions
-before 138 use the **Developer mode** toggle instead. See the
+Relay's extension details at `chrome://extensions`, then reload Relay. See the
 [Chrome userscripts documentation](https://developer.chrome.com/docs/extensions/reference/api/userScripts).
 
 Reload a matching page to run a new or edited script. Disabling or deleting a script stops
