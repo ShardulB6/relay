@@ -14,9 +14,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 function harness() {
   const store = memoryStore();
+  const settings = memoryStore();
   const registrations = new Map<string, chrome.userScripts.RegisteredUserScript>();
   const origins = new Set<string>();
-  const settings = { disabledPlugins: [] as string[] };
   const api = {
     getScripts: vi.fn(async () => structuredClone([...registrations.values()])),
     register: vi.fn(async (scripts: chrome.userScripts.RegisteredUserScript[]) => {
@@ -43,7 +43,6 @@ function harness() {
   };
   const browser = {
     userScripts: api as typeof api | undefined,
-    storage: { local: { get: vi.fn(async () => ({ "relay:settings": settings })) } },
     tabs: {
       query: vi.fn(async () => [{ url: "https://example.com/articles/123?q=test#heading" }]),
     },
@@ -55,7 +54,7 @@ function harness() {
     },
   };
   vi.stubGlobal("chrome", browser);
-  const manager = new UserScriptManager(store);
+  const manager = new UserScriptManager(store, settings);
   const save = (script: SaveUserScript) =>
     manager.handle({
       type: USERSCRIPTS_MESSAGE,
@@ -171,7 +170,7 @@ test("saves when the userscript toggle is off and restores after it becomes avai
   expect(await list()).toMatchObject([{ id: saved.id, registered: true, error: undefined }]);
   api.getScripts.mockRejectedValueOnce(new Error("Access revoked"));
   expect(
-    await new UserScriptManager(memoryStore()).handle({
+    await new UserScriptManager(memoryStore(), memoryStore()).handle({
       type: USERSCRIPTS_MESSAGE,
       method: "status",
     }),
@@ -179,12 +178,12 @@ test("saves when the userscript toggle is off and restores after it becomes avai
 });
 
 test("restores saved registrations after extension updates without restoring disabled scripts", async () => {
-  const { save, origins, store, registrations } = harness();
+  const { save, origins, store, settings, registrations } = harness();
   origins.add("https://example.com/*");
   const enabled = await save(input);
   await save({ ...input, name: "Disabled", enabled: false });
   registrations.clear();
-  const restarted = new UserScriptManager(store);
+  const restarted = new UserScriptManager(store, settings);
   await restarted.handle({ type: USERSCRIPTS_MESSAGE, method: "sync" });
   expect([...registrations.keys()]).toEqual([enabled.id]);
 });
@@ -199,10 +198,10 @@ test("removes registrations on permission revocation and plugin disable, then re
   origins.add("https://example.com/*");
   await sync();
   expect(registrations.has(saved.id)).toBe(true);
-  settings.disabledPlugins = ["userscripts"];
+  await settings.set("settings", { disabledPlugins: ["userscripts"] });
   await sync();
   expect(registrations.has(saved.id)).toBe(false);
-  settings.disabledPlugins = [];
+  await settings.set("settings", { disabledPlugins: [] });
   await sync();
   expect(registrations.has(saved.id)).toBe(true);
 });
