@@ -32,13 +32,6 @@ import {
 import { toast } from "sonner";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import {
-  Attachment,
-  AttachmentAction,
-  AttachmentActions,
-  AttachmentGroup,
-  AttachmentMedia,
-} from "@/components/ui/attachment";
 import { Button } from "@/components/ui/button";
 import {
   Empty,
@@ -257,7 +250,7 @@ function ReasoningPicker({ app }: { app: RelayApp }) {
   );
 }
 
-/** Pending images shown above the composer. */
+/** Pending images, shown as tiles along the top of the message box. */
 function Attachments({
   images,
   supported,
@@ -269,30 +262,38 @@ function Attachments({
 }) {
   if (images.length === 0) return null;
   return (
-    <div className="flex flex-col gap-1">
-      <AttachmentGroup>
+    <InputGroupAddon align="block-start" className="flex-col items-start gap-1.5 pt-2.5">
+      <div className="flex max-w-full gap-2 overflow-x-auto pb-0.5">
         {images.map((image, index) => (
-          <Attachment key={index} size="xs" state={supported ? "done" : "error"}>
-            <AttachmentMedia variant="image">
-              <img
-                src={`data:${image.mimeType};base64,${image.data}`}
-                alt={`Attached image ${index + 1}`}
-              />
-            </AttachmentMedia>
-            <AttachmentActions>
-              <AttachmentAction aria-label="Remove image" onClick={() => remove(index)}>
-                <XIcon />
-              </AttachmentAction>
-            </AttachmentActions>
-          </Attachment>
+          <div
+            key={index}
+            className={cn(
+              "group/tile relative size-28 shrink-0 overflow-hidden rounded-xl border bg-muted",
+              !supported && "border-destructive/60 opacity-60",
+            )}
+          >
+            <img
+              src={`data:${image.mimeType};base64,${image.data}`}
+              alt={`Attached image ${index + 1}`}
+              className="size-full object-cover"
+            />
+            <button
+              type="button"
+              aria-label={`Remove image ${index + 1}`}
+              onClick={() => remove(index)}
+              className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-background/80 text-foreground opacity-0 shadow-sm backdrop-blur-sm transition-opacity group-hover/tile:opacity-100 hover:bg-background focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <XIcon className="size-3" />
+            </button>
+          </div>
         ))}
-      </AttachmentGroup>
+      </div>
       {!supported ? (
-        <p className="text-xs text-destructive">
+        <p className="text-xs font-normal text-destructive">
           The selected model does not accept images. Remove them or pick another model.
         </p>
       ) : null}
-    </div>
+    </InputGroupAddon>
   );
 }
 
@@ -379,11 +380,6 @@ function Composer({
 
   return (
     <div className="flex flex-col gap-2 p-2 pt-0">
-      <Attachments
-        images={images}
-        supported={supportsImages}
-        remove={(index) => setImages((current) => current.filter((_, i) => i !== index))}
-      />
       {commands.length > 0 ? (
         <ItemGroup className="gap-0! rounded-lg border p-1">
           {commands.map(([name, command]) => (
@@ -414,6 +410,11 @@ function Composer({
         {/* The group dims itself when anything inside is disabled; an empty draft only
             disables Send, so keep the field looking live. */}
         <InputGroup className="has-disabled:bg-transparent has-disabled:opacity-100 dark:has-disabled:bg-input/30">
+          <Attachments
+            images={images}
+            supported={supportsImages}
+            remove={(index) => setImages((current) => current.filter((_, i) => i !== index))}
+          />
           <InputGroupTextarea
             aria-label="Message"
             rows={2}

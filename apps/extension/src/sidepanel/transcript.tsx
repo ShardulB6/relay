@@ -192,7 +192,7 @@ function UserView({ message }: { message: Extract<AgentMessage, { role: "user" }
                 key={index}
                 src={`data:${image.mimeType};base64,${image.data}`}
                 alt={`Attached image ${index + 1}`}
-                className="max-h-40 max-w-[60%] rounded-lg border object-contain"
+                className="max-h-40 max-w-[60%] rounded-xl border object-contain"
               />
             ))}
           </div>
