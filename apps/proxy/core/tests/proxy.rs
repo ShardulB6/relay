@@ -275,6 +275,29 @@ async fn lists_connected_browsers_and_attributes_requests() {
 }
 
 #[tokio::test]
+async fn rejects_malformed_and_incomplete_browser_handshakes() {
+    let (proxy, state) = proxy().await;
+    for hello in ["not json", r#"{"type":"hello","clientId":"panel-1"}"#] {
+        let mut request = format!("ws://{proxy}/connect")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("origin", EXTENSION.parse().unwrap());
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        socket.send(Message::Text(hello.into())).await.unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("invalid handshake was not disconnected");
+        assert!(matches!(
+            response,
+            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        ));
+        assert!(state.snapshot().connections.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn refuses_websockets_from_web_pages() {
     let (proxy, state) = proxy().await;
     let mut request = format!("ws://{proxy}/connect")
