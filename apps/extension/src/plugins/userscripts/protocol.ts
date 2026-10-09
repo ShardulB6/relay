@@ -1,5 +1,6 @@
+import { storage } from "@wxt-dev/storage";
+
 export const USERSCRIPTS_MESSAGE = "relay-userscripts";
-export const USERSCRIPTS_STORAGE_KEY = "plugin:userscripts:scripts";
 
 export type RunAt = "document_start" | "document_end" | "document_idle";
 
@@ -14,6 +15,12 @@ export interface UserScript {
   createdAt: number;
   updatedAt: number;
 }
+
+/** Written only by the service worker; under the plugin's own storage namespace. */
+export const userScriptsItem = storage.defineItem<UserScript[]>(
+  "local:plugin:userscripts:scripts",
+  { fallback: [] },
+);
 
 export interface SaveUserScript {
   /** Omit to create a script; supply an existing id to update it. */

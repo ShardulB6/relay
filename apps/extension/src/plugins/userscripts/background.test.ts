@@ -1,12 +1,11 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-import { USERSCRIPTS_STORAGE_KEY, type UserScript, type UserScriptsRequest } from "./protocol.ts";
+import { userScriptsItem, type UserScriptsRequest } from "./protocol.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
 async function backgroundHarness() {
   vi.resetModules();
-  const storage: Record<string, unknown> = {};
   const registrations = new Map<string, chrome.userScripts.RegisteredUserScript>();
   let listener: (
     request: UserScriptsRequest,
@@ -31,15 +30,6 @@ async function backgroundHarness() {
           new Promise((resolve) => listener(request, sender, resolve)),
       ),
     },
-    storage: {
-      local: {
-        get: vi.fn(async (key: string) => ({ [key]: structuredClone(storage[key]) })),
-        set: vi.fn(async (values: Record<string, unknown>) => {
-          Object.assign(storage, structuredClone(values));
-        }),
-      },
-      onChanged: event(),
-    },
     userScripts: {
       getScripts: vi.fn(async () => structuredClone([...registrations.values()])),
       register: vi.fn(async (scripts: chrome.userScripts.RegisteredUserScript[]) => {
@@ -58,11 +48,11 @@ async function backgroundHarness() {
   vi.stubGlobal("chrome", browser);
   await import("../../background.ts");
   const { userscripts } = await import("./client.ts");
-  return { userscripts, storage, registrations, sender, browser };
+  return { userscripts, registrations, sender, browser };
 }
 
 test("the LLM's client API reaches background storage and native script registrations", async () => {
-  const { userscripts, storage, registrations, browser } = await backgroundHarness();
+  const { userscripts, registrations, browser } = await backgroundHarness();
   const script = await userscripts.save({
     name: "Page customization",
     code: "document.body.dataset.relay = 'yes';",
@@ -72,7 +62,7 @@ test("the LLM's client API reaches background storage and native script registra
     permissionGranted: true,
     matches: ["https://example.com/*"],
   });
-  expect(storage[USERSCRIPTS_STORAGE_KEY]).toMatchObject([{ id: script.id, code: script.code }]);
+  expect(await userScriptsItem.getValue()).toMatchObject([{ id: script.id, code: script.code }]);
   expect((await userscripts.get(script.id)).code).toBe(script.code);
   expect(await userscripts.list()).toMatchObject([{ id: script.id, registered: true }]);
   // A fresh worker start (install, update, browser launch) restores lost registrations.
@@ -89,16 +79,16 @@ test("the LLM's client API reaches background storage and native script registra
   expect(registrations.has(script.id)).toBe(true);
   await userscripts.setEnabled(script.id, false);
   expect(registrations.size).toBe(0);
-  expect((storage[USERSCRIPTS_STORAGE_KEY] as UserScript[])[0]?.enabled).toBe(false);
+  expect((await userScriptsItem.getValue())[0]?.enabled).toBe(false);
   await userscripts.setEnabled(script.id, true);
   expect(registrations.has(script.id)).toBe(true);
   await userscripts.remove(script.id);
-  expect(storage[USERSCRIPTS_STORAGE_KEY]).toEqual([]);
+  expect(await userScriptsItem.getValue()).toEqual([]);
   expect(registrations.size).toBe(0);
 });
 
 test("the background management endpoint refuses web pages and other extensions", async () => {
-  const { userscripts, storage, sender, browser } = await backgroundHarness();
+  const { userscripts, sender, browser } = await backgroundHarness();
   sender.url = "https://example.com/";
   await expect(userscripts.save({ name: "Untrusted", code: "alert('test')" })).rejects.toThrow(
     "only be managed from Relay",
@@ -106,7 +96,7 @@ test("the background management endpoint refuses web pages and other extensions"
   sender.url = "chrome-extension://other-extension/page.html";
   sender.id = "other-extension";
   await expect(userscripts.list()).rejects.toThrow("only be managed from Relay");
-  expect(storage[USERSCRIPTS_STORAGE_KEY]).toBeUndefined();
+  expect(await userScriptsItem.getValue()).toEqual([]);
   // Unrelated extension messages must be left for other listeners.
   const callback = browser.runtime.onMessage.addListener.mock.calls[0]![0];
   const respond = vi.fn();

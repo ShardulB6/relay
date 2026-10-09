@@ -37,7 +37,7 @@ references. `notes/` in this folder is a small complete example.
 | `relay.registerToolRenderer(toolName, renderer)` | Control how a tool call looks in the transcript.                                  |
 | `relay.registerSettingsSection(section)`         | Add a section to the settings view.                                               |
 | `relay.session`                                  | `prompt()`, `abort()`, `reset()`, `restore()`, `setModel()`, `messages`, `model`. |
-| `relay.storage`                                  | Persistent key-value storage private to the plugin.                               |
+| `relay.storage`                                  | Storage private to the plugin: `get`, `set`, `delete`, `keys`, `watch`.           |
 | `relay.ui`                                       | `notify()`, `openSettings()`, `refresh()`.                                        |
 | `relay.fetch`                                    | `fetch` that goes through the Relay Proxy app when the proxy is on.               |
 | `relay.models`                                   | The pi-ai model collection (providers, models, auth).                             |

@@ -1,4 +1,4 @@
-import { chromeStore } from "./core/storage.ts";
+import { settingsItem } from "./core/settings.ts";
 import { UserScriptManager, errorText } from "./plugins/userscripts/manager.ts";
 import { USERSCRIPTS_MESSAGE, type UserScriptsRequest } from "./plugins/userscripts/protocol.ts";
 
@@ -19,7 +19,7 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 // Native registrations run on future visits even when Relay's side panel is closed.
-const userscripts = new UserScriptManager(chromeStore("plugin:userscripts"), chromeStore("relay"));
+const userscripts = new UserScriptManager();
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== USERSCRIPTS_MESSAGE) return;
   // User scripts and web pages must never reach this management API.
@@ -41,7 +41,5 @@ const syncUserScripts = () => {
 };
 chrome.permissions.onAdded.addListener(syncUserScripts);
 chrome.permissions.onRemoved.addListener(syncUserScripts);
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && "relay:settings" in changes) syncUserScripts();
-});
+settingsItem.watch(syncUserScripts);
 syncUserScripts();

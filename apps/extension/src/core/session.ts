@@ -8,11 +8,12 @@ import {
   type MutableModels,
   type UserMessage,
 } from "@earendil-works/pi-ai";
+import type { Store } from "jotai";
 
 import { Emitter } from "./events.ts";
 import type { PluginHost } from "./host.ts";
 import type { SessionAPI } from "./plugin.ts";
-import type { SettingsStore } from "./settings.ts";
+import { settingsAtom, updateSettingsAtom } from "./settings.ts";
 
 declare module "@earendil-works/pi-agent-core" {
   interface CustomAgentMessages {
@@ -96,7 +97,7 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 export interface SessionDependencies {
   host: PluginHost;
   models: MutableModels;
-  settings: SettingsStore;
+  store: Store;
   fetch: typeof fetch;
 }
 
@@ -114,7 +115,7 @@ export class AgentSession implements SessionAPI {
 
   constructor(deps: SessionDependencies) {
     this.#deps = deps;
-    deps.settings.onChange.on(() => this.onChange.emit());
+    deps.store.sub(settingsAtom, () => this.onChange.emit());
   }
 
   get messages(): readonly AgentMessage[] {
@@ -135,7 +136,7 @@ export class AgentSession implements SessionAPI {
 
   /** The selected model, if its provider is registered. */
   get model(): Model<Api> | undefined {
-    const selected = this.#deps.settings.value.model;
+    const selected = this.#deps.store.get(settingsAtom).model;
     return selected ? this.#deps.models.getModel(selected.provider, selected.id) : undefined;
   }
 
@@ -192,7 +193,7 @@ export class AgentSession implements SessionAPI {
   }
 
   async setModel(provider: string, id: string): Promise<void> {
-    await this.#deps.settings.update({ model: { provider, id } });
+    await this.#deps.store.set(updateSettingsAtom, { model: { provider, id } });
     if (this.#agent && this.model) this.#applyModel(this.#agent, this.model);
     this.onChange.emit();
   }
@@ -211,7 +212,7 @@ export class AgentSession implements SessionAPI {
   }
 
   async #resolveModel(): Promise<Model<Api>> {
-    const { models, settings } = this.#deps;
+    const { models, store } = this.#deps;
     const selected = this.model;
     // What the provider's credential is served: a ChatGPT sign-in, for one, only gets the Codex
     // models. Empty when the provider has no credential, which the request itself reports.
@@ -224,14 +225,16 @@ export class AgentSession implements SessionAPI {
     if (!fallback) {
       throw new Error("No model is configured. Open settings and connect a provider.");
     }
-    await settings.update({ model: { provider: fallback.provider, id: fallback.id } });
+    await store.set(updateSettingsAtom, {
+      model: { provider: fallback.provider, id: fallback.id },
+    });
     return fallback;
   }
 
   #applyModel(agent: Agent, model: Model<Api>) {
     agent.state.model = model;
     agent.state.thinkingLevel = model.reasoning
-      ? clampThinkingLevel(model, this.#deps.settings.value.thinkingLevel)
+      ? clampThinkingLevel(model, this.#deps.store.get(settingsAtom).thinkingLevel)
       : "off";
   }
 

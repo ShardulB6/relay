@@ -1,12 +1,11 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-import { SettingsStore } from "../../core/settings.ts";
-import { memoryStore } from "../../core/storage.ts";
+import { settingsItem } from "../../core/settings.ts";
 import { UserScriptManager, permissionOrigins, siteMatch, validateMatches } from "./manager.ts";
 import {
   USERSCRIPTS_MESSAGE,
+  userScriptsItem,
   type SaveUserScript,
-  type UserScript,
   type UserScriptDetails,
   type UserScriptSummary,
 } from "./protocol.ts";
@@ -14,8 +13,6 @@ import {
 afterEach(() => vi.unstubAllGlobals());
 
 function harness() {
-  const store = memoryStore();
-  const settings = memoryStore();
   const registrations = new Map<string, chrome.userScripts.RegisteredUserScript>();
   const origins = new Set<string>();
   const api = {
@@ -55,7 +52,7 @@ function harness() {
     },
   };
   vi.stubGlobal("chrome", browser);
-  const manager = new UserScriptManager(store, settings);
+  const manager = new UserScriptManager();
   const save = (script: SaveUserScript) =>
     manager.handle({
       type: USERSCRIPTS_MESSAGE,
@@ -65,7 +62,7 @@ function harness() {
   const list = () =>
     manager.handle({ type: USERSCRIPTS_MESSAGE, method: "list" }) as Promise<UserScriptSummary[]>;
   const sync = () => manager.handle({ type: USERSCRIPTS_MESSAGE, method: "sync" });
-  return { store, registrations, origins, settings, api, browser, manager, save, list, sync };
+  return { registrations, origins, api, browser, manager, save, list, sync };
 }
 
 const input: SaveUserScript = {
@@ -74,7 +71,7 @@ const input: SaveUserScript = {
 };
 
 test("defaults to the active site and saves without asking for host access", async () => {
-  const { save, store, registrations, browser, list } = harness();
+  const { save, registrations, browser, list } = harness();
   const script = await save(input);
   expect(script).toMatchObject({
     name: input.name,
@@ -85,7 +82,7 @@ test("defaults to the active site and saves without asking for host access", asy
     permissionGranted: false,
     registered: false,
   });
-  expect(await store.get("scripts")).toMatchObject([{ id: script.id, code: input.code }]);
+  expect(await userScriptsItem.getValue()).toMatchObject([{ id: script.id, code: input.code }]);
   expect(registrations.size).toBe(0);
   expect(browser.permissions.request).not.toHaveBeenCalled();
   const summaries = await list();
@@ -146,14 +143,14 @@ test("updates a script by id while retaining its scope and disabled state", asyn
 });
 
 test("preserves a working saved script when Chrome rejects an edit", async () => {
-  const { save, origins, store, registrations } = harness();
+  const { save, origins, registrations } = harness();
   origins.add("https://example.com/*");
   const original = await save(input);
   await expect(save({ ...input, id: original.id, code: "invalid code" })).rejects.toThrow(
     "Script parsing failed",
   );
   expect(registrations.get(original.id)?.js).toEqual([{ code: input.code }]);
-  expect(await store.get("scripts")).toMatchObject([{ id: original.id, code: input.code }]);
+  expect(await userScriptsItem.getValue()).toMatchObject([{ id: original.id, code: input.code }]);
   // A rejected request must not poison the service worker's queue.
   expect((await save({ ...input, id: original.id, name: "Renamed" })).name).toBe("Renamed");
 });
@@ -171,7 +168,7 @@ test("saves when the userscript toggle is off and restores after it becomes avai
   expect(await list()).toMatchObject([{ id: saved.id, registered: true, error: undefined }]);
   api.getScripts.mockRejectedValueOnce(new Error("Access revoked"));
   expect(
-    await new UserScriptManager(memoryStore(), memoryStore()).handle({
+    await new UserScriptManager().handle({
       type: USERSCRIPTS_MESSAGE,
       method: "status",
     }),
@@ -179,18 +176,18 @@ test("saves when the userscript toggle is off and restores after it becomes avai
 });
 
 test("restores saved registrations after extension updates without restoring disabled scripts", async () => {
-  const { save, origins, store, settings, registrations } = harness();
+  const { save, origins, registrations } = harness();
   origins.add("https://example.com/*");
   const enabled = await save(input);
   await save({ ...input, name: "Disabled", enabled: false });
   registrations.clear();
-  const restarted = new UserScriptManager(store, settings);
+  const restarted = new UserScriptManager();
   await restarted.handle({ type: USERSCRIPTS_MESSAGE, method: "sync" });
   expect([...registrations.keys()]).toEqual([enabled.id]);
 });
 
 test("removes registrations on permission revocation and plugin disable, then restores them", async () => {
-  const { save, origins, settings, sync, registrations } = harness();
+  const { save, origins, sync, registrations } = harness();
   origins.add("https://example.com/*");
   const saved = await save(input);
   origins.clear();
@@ -199,11 +196,10 @@ test("removes registrations on permission revocation and plugin disable, then re
   origins.add("https://example.com/*");
   await sync();
   expect(registrations.has(saved.id)).toBe(true);
-  const settingsStore = new SettingsStore(settings);
-  await settingsStore.update({ disabledPlugins: ["userscripts"] });
+  await settingsItem.setValue({ ...settingsItem.fallback, disabledPlugins: ["userscripts"] });
   await sync();
   expect(registrations.has(saved.id)).toBe(false);
-  await settingsStore.update({ disabledPlugins: [] });
+  await settingsItem.setValue(settingsItem.fallback);
   await sync();
   expect(registrations.has(saved.id)).toBe(true);
 });
@@ -222,14 +218,14 @@ test("changing scope to an ungranted site unregisters the previous version", asy
 });
 
 test("concurrent creates do not lose scripts and deletion removes persistence and registration", async () => {
-  const { save, origins, store, registrations, manager } = harness();
+  const { save, origins, registrations, manager } = harness();
   origins.add("https://example.com/*");
   const [first, second] = await Promise.all([save(input), save({ ...input, name: "Second" })]);
-  expect(await store.get<UserScript[]>("scripts")).toHaveLength(2);
+  expect(await userScriptsItem.getValue()).toHaveLength(2);
   await manager.handle({ type: USERSCRIPTS_MESSAGE, method: "remove", id: first.id });
   expect(registrations.has(first.id)).toBe(false);
   expect(registrations.has(second.id)).toBe(true);
-  expect(await store.get("scripts")).toMatchObject([{ id: second.id }]);
+  expect(await userScriptsItem.getValue()).toMatchObject([{ id: second.id }]);
   await expect(
     manager.handle({ type: USERSCRIPTS_MESSAGE, method: "get", id: first.id }),
   ).rejects.toThrow("Unknown userscript");
@@ -263,7 +259,7 @@ test("synchronization isolates parse failures and leaves other plugins' scripts 
 });
 
 test("rejects unsupported sites and invalid inputs without saving", async () => {
-  const { save, browser, store } = harness();
+  const { save, browser } = harness();
   browser.tabs.query.mockResolvedValue([{ url: "chrome://settings" }]);
   await expect(save(input)).rejects.toThrow("regular HTTP(S) page");
   await expect(save({ ...input, matches: [] })).rejects.toThrow("at least one");
@@ -271,7 +267,7 @@ test("rejects unsupported sites and invalid inputs without saving", async () => 
   await expect(save({ ...input, id: "missing" })).rejects.toThrow("Unknown userscript");
   await expect(save({ ...input, name: " " })).rejects.toThrow("needs a name");
   await expect(save({ ...input, code: " " })).rejects.toThrow("JavaScript code");
-  expect(await store.get("scripts")).toBeUndefined();
+  expect(await userScriptsItem.getValue()).toEqual([]);
 });
 
 test("match scopes and permission origins treat paths, wildcards, and ports correctly", () => {

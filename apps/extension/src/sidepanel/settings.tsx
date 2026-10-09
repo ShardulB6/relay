@@ -1,5 +1,6 @@
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AuthCheck, AuthEvent, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
+import { useAtomValue, useSetAtom } from "jotai";
 import type { ReactNode, SubmitEvent } from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -43,6 +44,7 @@ import { Switch } from "@/components/ui/switch";
 
 import type { RelayApp } from "../core/app.ts";
 import type { ProxyStatus } from "../core/proxy.ts";
+import { settingsAtom, updateSettingsAtom } from "../core/settings.ts";
 
 const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 
@@ -221,14 +223,15 @@ export function SettingsView({
   auth: ReadonlyMap<string, AuthCheck | undefined>;
   actions: SettingsActions;
 }) {
-  const { settings, proxy, models, host } = app;
-  const value = settings.value;
+  const { proxy, models, host } = app;
+  const value = useAtomValue(settingsAtom);
+  const updateSettings = useSetAtom(updateSettingsAtom);
 
   const togglePlugin = (id: string, enabled: boolean) => {
     const disabled = new Set(value.disabledPlugins);
     if (enabled) disabled.delete(id);
     else disabled.add(id);
-    void settings.update({ disabledPlugins: [...disabled] });
+    void updateSettings({ disabledPlugins: [...disabled] });
   };
 
   return (
@@ -252,7 +255,7 @@ export function SettingsView({
               <Switch
                 id="use-proxy"
                 checked={value.useProxy}
-                onCheckedChange={(useProxy) => void settings.update({ useProxy })}
+                onCheckedChange={(useProxy) => void updateSettings({ useProxy })}
               />
             </Field>
             <Field data-disabled={!value.useProxy}>
@@ -267,7 +270,7 @@ export function SettingsView({
                 onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
                 onBlur={(event) => {
                   const proxyUrl = event.target.value.trim().replace(/\/+$/, "");
-                  if (proxyUrl !== value.proxyUrl) void settings.update({ proxyUrl });
+                  if (proxyUrl !== value.proxyUrl) void updateSettings({ proxyUrl });
                 }}
               />
             </Field>
@@ -339,7 +342,7 @@ export function SettingsView({
             <Select
               value={value.thinkingLevel}
               onValueChange={(thinkingLevel) =>
-                thinkingLevel && void settings.update({ thinkingLevel })
+                thinkingLevel && void updateSettings({ thinkingLevel })
               }
             >
               <SelectTrigger id="thinking-level" className="w-28">

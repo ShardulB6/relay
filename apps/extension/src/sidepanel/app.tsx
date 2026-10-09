@@ -8,6 +8,7 @@ import {
   type Model,
   type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
+import { useAtomValue, useSetAtom } from "jotai";
 import {
   ArrowUpIcon,
   BrainIcon,
@@ -63,6 +64,7 @@ import { cn } from "@/lib/utils";
 import type { RelayApp } from "../core/app.ts";
 import type { ProxyStatus } from "../core/proxy.ts";
 import { acceptsImages, preferredModel } from "../core/session.ts";
+import { settingsAtom, updateSettingsAtom } from "../core/settings.ts";
 import { IMAGE_TYPES, imageFiles, prepareImage } from "./images.ts";
 import { LoginDialog, SettingsView, type LoginDialogState } from "./settings.tsx";
 import { Transcript } from "./transcript.tsx";
@@ -129,7 +131,7 @@ function Header({
   available: readonly Model<Api>[];
   openSettings: () => void;
 }) {
-  const selected = app.settings.value.model;
+  const selected = useAtomValue(settingsAtom).model;
   const providers = new Map<string, Model<Api>[]>();
   for (const model of available) {
     providers.set(model.provider, [...(providers.get(model.provider) ?? []), model]);
@@ -214,18 +216,18 @@ function Header({
 
 /** Reasoning effort for the next message, limited to what the selected model supports. */
 function ReasoningPicker({ app }: { app: RelayApp }) {
+  const { thinkingLevel } = useAtomValue(settingsAtom);
+  const updateSettings = useSetAtom(updateSettingsAtom);
   const model = app.session.model;
   if (!model?.reasoning) return null;
   const levels = getSupportedThinkingLevels(model);
   // The stored level may be one this model lacks; show the one it will actually run with.
-  const level = clampThinkingLevel(model, app.settings.value.thinkingLevel);
+  const level = clampThinkingLevel(model, thinkingLevel);
 
   return (
     <Select
       value={level}
-      onValueChange={(thinkingLevel) =>
-        thinkingLevel && void app.settings.update({ thinkingLevel })
-      }
+      onValueChange={(thinkingLevel) => thinkingLevel && void updateSettings({ thinkingLevel })}
     >
       <SelectTrigger
         size="sm"
@@ -507,6 +509,7 @@ function Chat({
   setImages: Dispatch<SetStateAction<ImageContent[]>>;
 }) {
   const { session } = app;
+  const { proxyUrl } = useAtomValue(settingsAtom);
   const isEmpty = session.messages.length === 0 && !session.isRunning && !session.error;
 
   return (
@@ -533,8 +536,8 @@ function Chat({
       {app.proxy.status === "unreachable" ? (
         <Alert variant="destructive" className="mx-2 mb-2 w-auto" role="status">
           <AlertDescription>
-            The Relay Proxy app is not reachable at {app.settings.value.proxyUrl}, so model requests
-            will fail. Start the app, or turn the proxy off in{" "}
+            The Relay Proxy app is not reachable at {proxyUrl}, so model requests will fail. Start
+            the app, or turn the proxy off in{" "}
             <button type="button" className="underline underline-offset-3" onClick={openSettings}>
               settings
             </button>
@@ -561,7 +564,6 @@ export function App({ app }: { app: RelayApp }) {
     const subscriptions = [
       app.session.onChange.on(rerender),
       app.proxy.onStatus.on(rerender),
-      app.settings.onChange.on(rerender),
       app.ui.onRefresh.on(rerender),
       app.ui.onOpenSettings.on(() => setView("settings")),
       app.ui.onNotice.on(({ message, level }) =>
@@ -573,7 +575,7 @@ export function App({ app }: { app: RelayApp }) {
 
   const login = useCallback(
     async (providerId: string, type: AuthType) => {
-      const { models, session, settings, ui, deviceId } = app;
+      const { models, session, store, ui, deviceId } = app;
       const provider = models.getProvider(providerId);
       const abort = new AbortController();
       const update = (patch: Partial<LoginDialogState>) =>
@@ -627,7 +629,9 @@ export function App({ app }: { app: RelayApp }) {
         ui.notify(`${provider?.name ?? providerId} connected`);
         if (!session.model) {
           const model = preferredModel(await models.getAvailable(providerId));
-          if (model) await settings.update({ model: { provider: providerId, id: model.id } });
+          if (model) {
+            await store.set(updateSettingsAtom, { model: { provider: providerId, id: model.id } });
+          }
         }
       } catch (error) {
         if (abort.signal.aborted) return;

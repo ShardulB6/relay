@@ -15,7 +15,7 @@ import type {
   ToolRenderer,
   UiAPI,
 } from "./plugin.ts";
-import type { KeyValueStore } from "./storage.ts";
+import { chromeStore } from "./storage.ts";
 
 export interface HostDependencies {
   models: MutableModels;
@@ -23,7 +23,6 @@ export interface HostDependencies {
   ui: UiAPI;
   /** Resolved lazily: the session is created after the host. */
   session: () => SessionAPI;
-  storageFor: (pluginId: string) => KeyValueStore;
 }
 
 export interface LoadedPlugin {
@@ -91,7 +90,7 @@ export class PluginHost {
       ui: deps.ui,
       scriptApis: this.scriptApis,
       models: deps.models,
-      storage: deps.storageFor(plugin.id),
+      storage: chromeStore(`plugin:${plugin.id}`),
       fetch: deps.fetch,
     };
   }

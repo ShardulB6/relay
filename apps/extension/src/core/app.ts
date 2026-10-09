@@ -1,4 +1,6 @@
 import { createModels, type MutableModels } from "@earendil-works/pi-ai";
+import { storage } from "@wxt-dev/storage";
+import { createStore, type Store } from "jotai";
 
 import { StoredCredentials } from "./credentials.ts";
 import { Emitter } from "./events.ts";
@@ -6,8 +8,10 @@ import { PluginHost } from "./host.ts";
 import type { RelayPlugin, UiAPI } from "./plugin.ts";
 import { ProxyClient } from "./proxy.ts";
 import { AgentSession } from "./session.ts";
-import { SettingsStore } from "./settings.ts";
+import { settingsAtom } from "./settings.ts";
 import { chromeStore } from "./storage.ts";
+
+const deviceIdItem = storage.defineItem<string>("local:relay:deviceId");
 
 export interface Notice {
   message: string;
@@ -34,7 +38,8 @@ export class UiBridge implements UiAPI {
 }
 
 export interface RelayApp {
-  settings: SettingsStore;
+  /** Jotai store holding the settings (`settingsAtom`), kept in sync with extension storage. */
+  store: Store;
   proxy: ProxyClient;
   credentials: StoredCredentials;
   models: MutableModels;
@@ -47,16 +52,15 @@ export interface RelayApp {
 
 /** Build the object graph and load plugins. The UI renders from the returned app. */
 export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
-  const store = chromeStore("relay");
-  const settings = new SettingsStore(store);
-  await settings.load();
-  let deviceId = await store.get<string>("deviceId");
+  const store = createStore();
+  await store.set(settingsAtom.sync);
+  let deviceId = await deviceIdItem.getValue();
   if (!deviceId) {
     deviceId = crypto.randomUUID();
-    await store.set("deviceId", deviceId);
+    await deviceIdItem.setValue(deviceId);
   }
 
-  const proxy = new ProxyClient(settings);
+  const proxy = new ProxyClient(store);
   const credentials = new StoredCredentials(chromeStore("credential"));
   const models = createModels({
     credentials,
@@ -75,13 +79,12 @@ export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
       if (!sessionRef.current) throw new Error("relay.session is not available during setup()");
       return sessionRef.current;
     },
-    storageFor: (pluginId) => chromeStore(`plugin:${pluginId}`),
   });
-  const session = new AgentSession({ host, models, settings, fetch: proxy.fetch });
+  const session = new AgentSession({ host, models, store, fetch: proxy.fetch });
   sessionRef.current = session;
 
-  await host.load(plugins, settings.value.disabledPlugins);
+  await host.load(plugins, store.get(settingsAtom).disabledPlugins);
   proxy.start();
   await session.start();
-  return { settings, proxy, credentials, models, host, session, ui, deviceId };
+  return { store, proxy, credentials, models, host, session, ui, deviceId };
 }

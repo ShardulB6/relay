@@ -8,21 +8,21 @@ import {
   Type,
   type Message,
 } from "@earendil-works/pi-ai";
+import { createStore } from "jotai";
 import { describe, expect, test } from "vite-plus/test";
 
 import { PluginHost } from "./host.ts";
 import { definePlugin, type RelayAPI, type RelayPlugin } from "./plugin.ts";
 import { AgentSession, convertToLlm } from "./session.ts";
-import { SettingsStore } from "./settings.ts";
-import { memoryStore } from "./storage.ts";
+import { updateSettingsAtom } from "./settings.ts";
 
 /** A session wired to a scripted model, with the given plugins loaded. */
 async function harness(plugins: RelayPlugin[] = []) {
   const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
   const models = createModels();
   models.setProvider(faux.provider);
-  const settings = new SettingsStore(memoryStore());
-  await settings.update({ model: { provider: "faux", id: "faux-1" } });
+  const store = createStore();
+  await store.set(updateSettingsAtom, { model: { provider: "faux", id: "faux-1" } });
 
   const notices: string[] = [];
   const requests: Message[][] = [];
@@ -32,9 +32,8 @@ async function harness(plugins: RelayPlugin[] = []) {
     fetch,
     ui: { notify: (message) => void notices.push(message), openSettings() {}, refresh() {} },
     session: () => sessionRef.current!,
-    storageFor: () => memoryStore(),
   });
-  const session = new AgentSession({ host, models, settings, fetch });
+  const session = new AgentSession({ host, models, store, fetch });
   sessionRef.current = session;
   await host.load(plugins, []);
 
@@ -46,7 +45,7 @@ async function harness(plugins: RelayPlugin[] = []) {
         return fauxAssistantMessage(...reply);
       }),
     );
-  return { session, host, models, settings, notices, requests, respond };
+  return { session, host, models, store, notices, requests, respond };
 }
 
 const echoTool: AgentTool = {
@@ -235,8 +234,8 @@ describe("AgentSession", () => {
   });
 
   test("falls back to an available model when the selected one is unknown", async () => {
-    const { session, settings } = await harness();
-    await settings.update({ model: { provider: "nope", id: "nope" } });
+    const { session, store } = await harness();
+    await store.set(updateSettingsAtom, { model: { provider: "nope", id: "nope" } });
     await session.prompt("hello");
     expect(session.model?.id).toBe("faux-1");
   });

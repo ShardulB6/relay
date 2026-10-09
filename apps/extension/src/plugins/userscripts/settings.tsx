@@ -19,7 +19,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { userscripts } from "./client.ts";
 import { errorText, permissionOrigins } from "./manager.ts";
 import {
-  USERSCRIPTS_STORAGE_KEY,
+  userScriptsItem,
   type RunAt,
   type SaveUserScript,
   type UserScriptDetails,
@@ -161,15 +161,12 @@ export function UserScriptsSettings({
 
   useEffect(() => {
     void refresh();
-    const changed = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-      if (area === "local" && changes[USERSCRIPTS_STORAGE_KEY]) void refresh();
-    };
     const permissionChanged = () => void refresh();
-    chrome.storage.onChanged.addListener(changed);
+    const unwatch = userScriptsItem.watch(() => void refresh());
     chrome.permissions.onAdded.addListener(permissionChanged);
     chrome.permissions.onRemoved.addListener(permissionChanged);
     return () => {
-      chrome.storage.onChanged.removeListener(changed);
+      unwatch();
       chrome.permissions.onAdded.removeListener(permissionChanged);
       chrome.permissions.onRemoved.removeListener(permissionChanged);
     };
