@@ -21,8 +21,6 @@ async function backgroundHarness() {
       id: sender.id,
       getURL: (path: string) => `chrome-extension://relay-test/${path}`,
       onConnect: event(),
-      onInstalled: event(),
-      onStartup: event(),
       onMessage: {
         addListener: vi.fn((next: typeof listener) => {
           listener = next;
@@ -77,9 +75,9 @@ test("the LLM's client API reaches background storage and native script registra
   expect(storage[USERSCRIPTS_STORAGE_KEY]).toMatchObject([{ id: script.id, code: script.code }]);
   expect((await userscripts.get(script.id)).code).toBe(script.code);
   expect(await userscripts.list()).toMatchObject([{ id: script.id, registered: true }]);
+  // A fresh worker start (install, update, browser launch) restores lost registrations.
   registrations.clear();
-  browser.runtime.onInstalled.addListener.mock.calls[0]![0]();
-  await userscripts.status();
+  await userscripts.sync();
   expect(registrations.has(script.id)).toBe(true);
   browser.permissions.contains.mockResolvedValue(false);
   browser.permissions.onRemoved.addListener.mock.calls[0]![0]();

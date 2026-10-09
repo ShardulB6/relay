@@ -17,10 +17,11 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 
 import { userscripts } from "./client.ts";
-import { permissionOrigins } from "./manager.ts";
+import { errorText, permissionOrigins } from "./manager.ts";
 import {
   USERSCRIPTS_STORAGE_KEY,
   type RunAt,
+  type SaveUserScript,
   type UserScriptDetails,
   type UserScriptSummary,
   type UserScriptsStatus,
@@ -34,10 +35,11 @@ function ScriptEditor({
 }: {
   script: UserScriptDetails;
   busy: boolean;
-  save: (script: UserScriptDetails) => void;
+  save: (script: SaveUserScript) => void;
   cancel: () => void;
 }) {
-  const [draft, setDraft] = useState(script);
+  const { id, name, description, code, runAt } = script;
+  const [draft, setDraft] = useState<SaveUserScript>({ id, name, description, code, runAt });
   const [matches, setMatches] = useState(script.matches.join("\n"));
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -125,6 +127,13 @@ function ScriptEditor({
   );
 }
 
+function statusLabel(script: UserScriptSummary): string {
+  if (!script.enabled) return "Disabled";
+  if (script.registered) return "Runs on page load";
+  if (!script.permissionGranted) return "Needs site access";
+  return "Waiting to run";
+}
+
 export function UserScriptsSettings({
   notify,
 }: {
@@ -146,7 +155,7 @@ export function UserScriptsSettings({
       setStatus(nextStatus);
       setError(undefined);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
     }
   }, []);
 
@@ -172,7 +181,7 @@ export function UserScriptsSettings({
       await action();
       await refresh();
     } catch (cause) {
-      notify(cause instanceof Error ? cause.message : String(cause), "error");
+      notify(errorText(cause), "error");
     } finally {
       setBusy(false);
     }
@@ -234,15 +243,7 @@ export function UserScriptsSettings({
               <p className="wrap-anywhere font-mono text-xs text-muted-foreground">
                 {script.matches.join(", ")}
               </p>
-              <Badge variant="secondary">
-                {!script.enabled
-                  ? "Disabled"
-                  : script.registered
-                    ? "Runs on page load"
-                    : !script.permissionGranted
-                      ? "Needs site access"
-                      : "Waiting to run"}
-              </Badge>
+              <Badge variant="secondary">{statusLabel(script)}</Badge>
               {script.enabled && script.error ? (
                 <p className="text-xs text-destructive">{script.error}</p>
               ) : null}
