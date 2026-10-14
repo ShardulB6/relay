@@ -39,7 +39,7 @@ references. `notes/` in this folder is a small complete example.
 | `relay.session`                                  | `prompt()`, `abort()`, `reset()`, `restore()`, `setModel()`, `messages`, `model`. |
 | `relay.storage`                                  | Storage private to the plugin: `get`, `set`, `delete`, `keys`, `watch`.           |
 | `relay.ui`                                       | `notify()`, `openSettings()`, `refresh()`.                                        |
-| `relay.fetch`                                    | `fetch` that goes through the Relay Proxy app when the proxy is on.               |
+| `relay.fetch`                                    | `fetch` that goes through the Relay proxy when one is set.                        |
 | `relay.models`                                   | The pi-ai model collection (providers, models, auth).                             |
 
 ## Hooks

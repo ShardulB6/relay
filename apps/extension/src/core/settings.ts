@@ -5,22 +5,20 @@ import { atom } from "jotai";
 import { storageAtom } from "./storage.ts";
 
 export interface Settings {
-  /** Base URL of the Relay Proxy app. */
+  /** URL of the Relay proxy worker. Empty = call provider APIs directly. */
   proxyUrl: string;
-  /** Route provider requests through the proxy. Off = call provider APIs directly. */
-  useProxy: boolean;
+  /** The worker's `RELAY_TOKEN` secret. */
+  proxyToken: string;
   model?: { provider: string; id: string };
   thinkingLevel: ThinkingLevel;
   /** Plugin ids that should not be loaded. Takes effect on reload. */
   disabledPlugins: string[];
 }
 
-export const DEFAULT_PROXY_URL = "http://127.0.0.1:19790";
-
 export const settingsItem = storage.defineItem<Settings>("local:relay:settings", {
   fallback: {
-    proxyUrl: DEFAULT_PROXY_URL,
-    useProxy: true,
+    proxyUrl: "",
+    proxyToken: "",
     thinkingLevel: "medium",
     disabledPlugins: [],
   },

@@ -12,9 +12,9 @@ dist
 dist-ssr
 *.local
 
-# Rust / Tauri
-target
-apps/proxy/src-tauri/gen
+# Wrangler
+.wrangler
+.dev.vars*
 
 # Editor directories and files
 .vscode/*

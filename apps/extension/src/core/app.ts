@@ -6,7 +6,7 @@ import { StoredCredentials } from "./credentials.ts";
 import { Emitter } from "./events.ts";
 import { PluginHost } from "./host.ts";
 import type { RelayPlugin, UiAPI } from "./plugin.ts";
-import { ProxyClient } from "./proxy.ts";
+import { proxyFetch } from "./proxy.ts";
 import { AgentSession } from "./session.ts";
 import { settingsAtom } from "./settings.ts";
 import { chromeStore } from "./storage.ts";
@@ -40,7 +40,6 @@ export class UiBridge implements UiAPI {
 export interface RelayApp {
   /** Jotai store holding the settings (`settingsAtom`), kept in sync with extension storage. */
   store: Store;
-  proxy: ProxyClient;
   credentials: StoredCredentials;
   models: MutableModels;
   host: PluginHost;
@@ -60,7 +59,7 @@ export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
     await deviceIdItem.setValue(deviceId);
   }
 
-  const proxy = new ProxyClient(store);
+  const fetch = proxyFetch(store);
   const credentials = new StoredCredentials(chromeStore("credential"));
   const models = createModels({
     credentials,
@@ -73,18 +72,17 @@ export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
   const sessionRef: { current?: AgentSession } = {};
   const host = new PluginHost({
     models,
-    fetch: proxy.fetch,
+    fetch,
     ui,
     session: () => {
       if (!sessionRef.current) throw new Error("relay.session is not available during setup()");
       return sessionRef.current;
     },
   });
-  const session = new AgentSession({ host, models, store, fetch: proxy.fetch });
+  const session = new AgentSession({ host, models, store, fetch });
   sessionRef.current = session;
 
   await host.load(plugins, store.get(settingsAtom).disabledPlugins);
-  proxy.start();
   await session.start();
-  return { store, proxy, credentials, models, host, session, ui, deviceId };
+  return { store, credentials, models, host, session, ui, deviceId };
 }
