@@ -2,7 +2,7 @@ import { CodeMode } from "@opencode/codemode";
 import { Effect, Schema } from "effect";
 import { expect, test } from "vite-plus/test";
 
-import { scriptTool, type ScriptApi } from "../../core/plugin.ts";
+import { scriptTool, type ScriptApi } from "./script-tool.ts";
 import { scriptToolsPrompt } from "./prompt.ts";
 
 const notes: ScriptApi = {

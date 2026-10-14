@@ -1,6 +1,6 @@
 import { CodeMode } from "@opencode/codemode";
 
-import type { ScriptApi } from "../../core/plugin.ts";
+import type { ScriptApi } from "./script-tool.ts";
 
 export const SCRIPTING_PROMPT = `## Browser scripting
 

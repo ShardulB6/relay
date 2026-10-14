@@ -1,5 +1,5 @@
 import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
-import type { MutableModels } from "@earendil-works/pi-ai";
+import type { Models } from "@earendil-works/pi-ai";
 
 import type {
   Command,
@@ -9,7 +9,6 @@ import type {
   RelayAPI,
   RelayEventName,
   RelayPlugin,
-  ScriptApi,
   SessionAPI,
   SettingsSection,
   ToolRenderer,
@@ -18,7 +17,7 @@ import type {
 import { chromeStore } from "./storage.ts";
 
 export interface HostDependencies {
-  models: MutableModels;
+  models: Models;
   fetch: typeof fetch;
   ui: UiAPI;
   /** Resolved lazily: the session is created after the host. */
@@ -45,7 +44,6 @@ export class PluginHost {
   readonly tools: AgentTool<any>[] = [];
   readonly commands = new Map<string, Command>();
   readonly promptSections: PromptSection[] = [];
-  readonly scriptApis: ScriptApi[] = [];
   readonly toolRenderers = new Map<string, ToolRenderer>();
   readonly settingsSections: SettingsSection[] = [];
   #handlers = new Map<RelayEventName, Handler[]>();
@@ -79,16 +77,13 @@ export class PluginHost {
       },
       registerTool: (tool) => void this.tools.push(tool),
       registerCommand: (name, command) => void this.commands.set(name.replace(/^\//, ""), command),
-      registerProvider: (provider) => deps.models.setProvider(provider),
       registerPromptSection: (section) => void this.promptSections.push(section),
-      registerScriptApi: (api) => void this.scriptApis.push(api),
       registerToolRenderer: (toolName, renderer) => void this.toolRenderers.set(toolName, renderer),
       registerSettingsSection: (section) => void this.settingsSections.push(section),
       get session() {
         return deps.session();
       },
       ui: deps.ui,
-      scriptApis: this.scriptApis,
       models: deps.models,
       storage: chromeStore(`plugin:${plugin.id}`),
       fetch: deps.fetch,

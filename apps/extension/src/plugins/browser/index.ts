@@ -4,6 +4,7 @@ import { CodeMode, Extension } from "@opencode/codemode";
 import { Effect } from "effect";
 
 import { definePlugin } from "../../core/plugin.ts";
+import { LIFELINE_PORT } from "./background.ts";
 import { SCRIPTING_PROMPT, scriptToolsPrompt } from "./prompt.ts";
 import { AttachedTabs } from "./tabs.ts";
 import { browserApis } from "./tools.ts";
@@ -40,7 +41,7 @@ function formatResult(result: CodeMode.Result): string {
 
 /**
  * Code-mode browser control: instead of one tool per action, the model writes a script that
- * calls browser and plugin tools. @opencode/codemode interprets it, so no eval is needed.
+ * calls browser tools. @opencode/codemode interprets it, so no eval is needed.
  */
 export default definePlugin({
   id: "browser",
@@ -53,7 +54,7 @@ export default definePlugin({
     let attached: number[] = [];
     const report = () => {
       if (!lifeline) {
-        const port = chrome.runtime.connect({ name: "relay-panel" });
+        const port = chrome.runtime.connect({ name: LIFELINE_PORT });
         port.onDisconnect.addListener(() => {
           if (lifeline === port) lifeline = undefined;
         });
@@ -73,20 +74,11 @@ export default definePlugin({
     });
     window.addEventListener("pagehide", () => tabs.detachAll());
 
-    const scriptApis = (context: Parameters<typeof browserApis>[0]) =>
-      Object.fromEntries(
-        [...browserApis(context), ...relay.scriptApis].map((api) => [api.name, api.tools]),
-      );
-
     relay.registerPromptSection({ id: "browser", order: 10, content: SCRIPTING_PROMPT });
     relay.registerPromptSection({
       id: "browser-script-tools",
       order: 11,
-      content: () =>
-        scriptToolsPrompt([
-          ...browserApis({ tabs, activeTabId: undefined, images: [] }),
-          ...relay.scriptApis,
-        ]),
+      content: scriptToolsPrompt(browserApis({ tabs, activeTabId: undefined, images: [] })),
     });
 
     const parameters = Type.Object({
@@ -109,7 +101,9 @@ export default definePlugin({
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         const images: ImageContent[] = [];
         const runtime = CodeMode.make({
-          tools: scriptApis({ tabs, activeTabId: tab?.id, images }),
+          tools: Object.fromEntries(
+            browserApis({ tabs, activeTabId: tab?.id, images }).map((api) => [api.name, api.tools]),
+          ),
           extensions: [timers],
           limits: {
             timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,

@@ -6,6 +6,7 @@ import { StoredCredentials } from "./credentials.ts";
 import { Emitter } from "./events.ts";
 import { PluginHost } from "./host.ts";
 import type { RelayPlugin, UiAPI } from "./plugin.ts";
+import { registerProviders } from "./providers/index.ts";
 import { ProxyClient } from "./proxy.ts";
 import { AgentSession } from "./session.ts";
 import { settingsAtom } from "./settings.ts";
@@ -67,6 +68,7 @@ export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
     // No process environment or filesystem in a browser: auth comes from stored credentials.
     authContext: { env: async () => undefined, fileExists: async () => false },
   });
+  registerProviders(models, proxy.fetch);
   const ui = new UiBridge();
 
   // The host hands `session` to plugins lazily because the session needs the host first.

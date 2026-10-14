@@ -4,16 +4,7 @@ import type {
   AgentTool,
   AgentToolResult,
 } from "@earendil-works/pi-agent-core";
-import type {
-  Api,
-  ImageContent,
-  Model,
-  MutableModels,
-  Provider,
-  TextContent,
-} from "@earendil-works/pi-ai";
-import { Tool, toolError } from "@opencode/codemode";
-import { Effect } from "effect";
+import type { Api, ImageContent, Model, Models, TextContent } from "@earendil-works/pi-ai";
 import type { ReactNode } from "react";
 
 import type { KeyValueStore } from "./storage.ts";
@@ -21,12 +12,12 @@ import type { KeyValueStore } from "./storage.ts";
 type MaybePromise<T> = T | Promise<T>;
 
 /**
- * A Relay plugin. Everything the sidebar does beyond the bare agent loop is a plugin: the
- * browser scripting tool, model providers, session persistence and slash commands all use the
- * same API that user plugins get.
+ * A Relay plugin. The core is the agent loop, model providers, settings and the chat view;
+ * everything else is a plugin. Browser control and session persistence use the same API that
+ * user plugins get.
  */
 export interface RelayPlugin {
-  /** Stable unique id, e.g. "notes". Also namespaces the plugin's storage. */
+  /** Stable unique id, e.g. "browser". Also namespaces the plugin's storage. */
   id: string;
   name: string;
   description?: string;
@@ -36,6 +27,34 @@ export interface RelayPlugin {
 
 /** Identity helper that gives plugin modules type checking. */
 export function definePlugin(plugin: RelayPlugin): RelayPlugin {
+  return plugin;
+}
+
+/**
+ * The service-worker half of a plugin, default-exported from its `background.ts`. Use it for
+ * work that must happen while the side panel is closed, such as cleaning up after the panel
+ * or reacting to browser events.
+ */
+export interface BackgroundPlugin {
+  /** The same id as the plugin's side-panel half. */
+  id: string;
+  /**
+   * Called each time the service worker starts, whether or not the plugin is enabled. Add
+   * chrome.* event listeners synchronously in here, so the event that woke the worker reaches
+   * them.
+   */
+  setup(relay: BackgroundAPI): void;
+}
+
+export interface BackgroundAPI {
+  /** Whether the user has the plugin enabled in settings. */
+  enabled(): Promise<boolean>;
+  /** The plugin's storage, shared with its side-panel half. */
+  readonly storage: KeyValueStore;
+}
+
+/** Identity helper that gives background modules type checking. */
+export function defineBackgroundPlugin(plugin: BackgroundPlugin): BackgroundPlugin {
   return plugin;
 }
 
@@ -103,42 +122,6 @@ export interface PromptSection {
   content: string | (() => MaybePromise<string>);
 }
 
-/**
- * Tools that model-written scripts call as `tools.<name>.<tool>(input)`. They run in the side
- * panel with chrome.* access. Inputs and results cross into the script as JSON, so declare them
- * with Effect schemas: inputs are validated, and the model sees the signatures generated from them.
- */
-export interface ScriptApi {
-  name: string;
-  /** Shown to the model above the tool signatures: what the API is for. */
-  description: string;
-  tools: Record<string, Tool.Tool>;
-}
-
-type ScriptToolOptions<I extends Tool.SchemaType, O extends Tool.SchemaType | undefined> = Omit<
-  Tool.Options<I, O>,
-  "execute"
-> & {
-  execute: (
-    input: Parameters<Tool.Options<I, O>["execute"]>[0],
-  ) => Promise<Effect.Success<ReturnType<Tool.Options<I, O>["execute"]>>>;
-};
-
-/** `Tool.make` with an async `execute`; a thrown error reaches the script with its message. */
-export function scriptTool<
-  I extends Tool.SchemaType,
-  const O extends Tool.SchemaType | undefined = undefined,
->({ execute, ...options }: ScriptToolOptions<I, O>): Tool.Tool {
-  return Tool.make<I, O>({
-    ...options,
-    execute: (input) =>
-      Effect.tryPromise({
-        try: () => execute(input),
-        catch: (error) => toolError(error instanceof Error ? error.message : String(error)),
-      }),
-  });
-}
-
 export interface ToolRenderContext {
   args: unknown;
   /** Absent while the tool is still running. */
@@ -195,12 +178,8 @@ export interface RelayAPI {
   registerTool(tool: AgentTool<any>): void;
   /** Add a `/name` command to the composer. */
   registerCommand(name: string, command: Command): void;
-  /** Add a model provider (see `createProvider` in pi-ai). */
-  registerProvider(provider: Provider): void;
   /** Contribute text to the system prompt. */
   registerPromptSection(section: PromptSection): void;
-  /** Expose host tools to model-written scripts as `tools.<name>.*`. */
-  registerScriptApi(api: ScriptApi): void;
   /** Customize how a tool call is shown in the transcript. */
   registerToolRenderer(toolName: string, renderer: ToolRenderer): void;
   /** Add a section to the settings view. */
@@ -208,10 +187,8 @@ export interface RelayAPI {
 
   readonly session: SessionAPI;
   readonly ui: UiAPI;
-  /** Every registered script API, including those of other plugins. */
-  readonly scriptApis: readonly ScriptApi[];
-  /** The pi-ai model collection: providers, models, auth. */
-  readonly models: MutableModels;
+  /** The pi-ai model collection: providers, models, auth. Providers are fixed by Relay. */
+  readonly models: Models;
   /** Persistent storage private to this plugin. */
   readonly storage: KeyValueStore;
   /** `fetch` that goes through the Relay Proxy app when it is enabled. */

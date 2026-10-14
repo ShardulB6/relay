@@ -9,7 +9,9 @@ An AI agent in your browser's sidebar, built to be extended. Relay follows the d
 - **The agent loop runs in the side panel**, on pi's own `pi-agent-core` and `pi-ai` packages.
 - **A small desktop app (Tauri) acts as the proxy** for model requests and shows which browsers
   are connected.
-- **Plugins** add tools, script tools, slash commands, model providers, prompt text, UI and hooks.
+- **Plugins** add tools, slash commands, prompt text, UI, hooks and background work. Browser
+  control and session persistence are plugins too; the core is the agent loop, model providers,
+  settings and the chat view.
 
 ```text
 ┌──────────────── Chromium browser ─────────────────┐        ┌──── Relay Proxy app ────┐
@@ -93,8 +95,8 @@ Credentials are stored in the extension's local storage, per browser profile.
 | OpenAI                                    | API key, or **Sign in with ChatGPT** to use a ChatGPT subscription (Codex models only). |
 | Cloudflare AI Gateway, Google, OpenRouter | The credentials pi-ai asks for.                                                         |
 
-Add more from a plugin with `relay.registerProvider()`; pi-ai ships factories for many providers
-and `createProvider()` covers any OpenAI- or Anthropic-compatible endpoint.
+Providers are part of the core, not plugins: Relay registers pi-ai's factories for the ones it
+supports.
 
 ## How browser control works
 
@@ -108,9 +110,8 @@ validated against their schemas.
 The browser tools run in the side panel on `puppeteer-core`, connected to each tab through
 `chrome.debugger`: `tools.tabs.*` lists and opens tabs, and `tools.page.*` takes a text
 `snapshot()` whose refs (`e12`) other tools target, clicks, fills, presses keys, evaluates an
-expression in the page, waits, and takes screenshots. Plugins add their own namespaces. The model
-sees signatures generated from the tool schemas, next to the guidance in
-[`src/plugins/browser/prompt.ts`](apps/extension/src/plugins/browser/prompt.ts).
+expression in the page, waits, and takes screenshots. The model sees signatures generated from
+the tool schemas, next to the guidance in [`src/plugins/browser/prompt.ts`](apps/extension/src/plugins/browser/prompt.ts).
 
 A script can do only what those tools allow, so it cannot read your stored credentials. While
 the agent works, Chrome shows its "started debugging this browser" banner; Relay detaches when
@@ -129,24 +130,6 @@ web page cannot use it. Other extensions installed in your browser could.
 
 You can turn the proxy off in settings. Relay then calls providers directly, which works only
 for APIs that allow browser origins.
-
-## Userscripts
-
-Ask Relay to customize the page you are on, for example: “Create a userscript that hides
-the sidebar on this site.” The agent inspects the page and saves JavaScript scoped to that
-site or the pages you requested. Scripts run automatically on matching page loads, including
-when the Relay sidebar is closed.
-
-Open **Settings → Userscripts** to review or edit the code and matching pages, grant site
-access, turn a script off, or delete it. Site access is requested only when you click
-**Allow site access**. To let Chrome run userscripts, enable **Allow user scripts** in
-Relay's extension details at `chrome://extensions`, then reload Relay. See the
-[Chrome userscripts documentation](https://developer.chrome.com/docs/extensions/reference/api/userScripts).
-
-Reload a matching page to run a new or edited script. Disabling or deleting a script stops
-future runs; reload already-open pages to clear changes it made. Scripts use standard browser
-JavaScript in an isolated userscript world; Relay script tools and Tampermonkey `GM_*` APIs are not
-available. Scripts are saved locally and restored after extension updates.
 
 ## Security notes
 

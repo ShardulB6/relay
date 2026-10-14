@@ -424,7 +424,9 @@ function Composer({
             placeholder={
               session.isRunning
                 ? "Send a message to steer the agent…"
-                : "Ask Relay, or type / for commands"
+                : host.commands.size > 0
+                  ? "Ask Relay, or type / for commands"
+                  : "Ask Relay"
             }
             value={draft}
             onChange={(event) => setDraft(event.target.value)}

@@ -17,9 +17,7 @@ export default defineManifest({
   action: { default_title: "Open Relay" },
   background: { service_worker: "src/background.ts", type: "module" },
   side_panel: { default_path: "sidepanel.html" },
-  permissions: ["sidePanel", "debugger", "tabs", "storage", "unlimitedStorage", "userScripts"],
+  permissions: ["sidePanel", "debugger", "tabs", "storage", "unlimitedStorage"],
   // Only the local proxy app; provider APIs are reached through it.
   host_permissions: ["http://127.0.0.1/*", "http://localhost/*"],
-  // Requested from the userscript settings only for the sites a script needs.
-  optional_host_permissions: ["http://*/*", "https://*/*"],
 });

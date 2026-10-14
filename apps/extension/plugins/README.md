@@ -20,9 +20,9 @@ export default definePlugin({
 });
 ```
 
-The built-in features (browser scripting, model providers, session persistence, core commands)
-are plugins too, written against this same API. They live in `src/plugins/` and are good
-references. `notes/` in this folder is a small complete example.
+The built-in browser control and session persistence are plugins too, written against this same
+API. They live in `src/plugins/` and are good references. Model providers are part of the core;
+plugins cannot add them.
 
 ## What a plugin can do
 
@@ -30,9 +30,7 @@ references. `notes/` in this folder is a small complete example.
 | ------------------------------------------------ | --------------------------------------------------------------------------------- |
 | `relay.on(event, handler)`                       | React to agent events, or change behavior through hooks (below).                  |
 | `relay.registerTool(tool)`                       | Add a tool the model can call directly.                                           |
-| `relay.registerScriptApi(api)`                   | Add tools to the model's scripts, e.g. `tools.notes.add({ text })`.               |
 | `relay.registerCommand(name, command)`           | Add a `/name` command to the composer.                                            |
-| `relay.registerProvider(provider)`               | Add a model provider (build one with `createProvider`).                           |
 | `relay.registerPromptSection(section)`           | Add text to the system prompt.                                                    |
 | `relay.registerToolRenderer(toolName, renderer)` | Control how a tool call looks in the transcript.                                  |
 | `relay.registerSettingsSection(section)`         | Add a section to the settings view.                                               |
@@ -40,7 +38,7 @@ references. `notes/` in this folder is a small complete example.
 | `relay.storage`                                  | Storage private to the plugin: `get`, `set`, `delete`, `keys`, `watch`.           |
 | `relay.ui`                                       | `notify()`, `openSettings()`, `refresh()`.                                        |
 | `relay.fetch`                                    | `fetch` that goes through the Relay Proxy app when the proxy is on.               |
-| `relay.models`                                   | The pi-ai model collection (providers, models, auth).                             |
+| `relay.models`                                   | The pi-ai model collection (providers, models, auth), read-only.                  |
 
 ## Hooks
 
@@ -85,35 +83,34 @@ The renderer is called while the transcript renders. Return an element of your o
 (`<Lookup {...context} />`) if you need hooks. The components already installed are in
 `src/components/ui`; add another with `pnpm dlx shadcn@latest add <name>` from `apps/extension`.
 
-## Tools or script tools?
+## Background
 
-Relay is code-mode first: the model has one tool, `execute`, and writes scripts that call
-`tools.page.*`, `tools.tabs.*` and the tools plugins add. To give the agent a new capability,
-prefer a **script API**: the model can then combine it with browser actions inside one script.
+Work that must happen while the side panel is closed goes in a `background.ts` next to
+`index.ts`. It runs in the extension's service worker each time the worker starts, whether or not
+the plugin is enabled, so check `relay.enabled()` before acting. Add `chrome.*` listeners
+synchronously inside `setup`, so the event that woke the worker reaches them.
 
 ```ts
-import { Schema, scriptTool } from "@relay/sdk";
+// plugins/hello/background.ts
+import { defineBackgroundPlugin } from "@relay/sdk";
 
-relay.registerScriptApi({
-  name: "weather",
-  description: "Current weather.",
-  tools: {
-    now: scriptTool({
-      description: "Weather in a city.",
-      input: Schema.Struct({ city: Schema.String }),
-      output: Schema.Struct({ tempC: Schema.Finite, summary: Schema.String }),
-      execute: async ({ city }) => lookup(city),
-    }),
+export default defineBackgroundPlugin({
+  id: "hello",
+  setup(relay) {
+    chrome.tabs.onCreated.addListener(async () => {
+      if (!(await relay.enabled())) return;
+      await relay.storage.set("lastTabOpenedAt", Date.now());
+    });
   },
 });
 ```
 
-Script tools run in the side panel, where `chrome.*` APIs are available. Inputs and results cross
-into the script as JSON. Inputs are validated against the `input` schema, and the model sees a
-TypeScript signature generated from both schemas next to the `description`s, so describe what
-each tool does rather than its arguments. Use `Schema.Finite` rather than `Schema.Number` for
-numbers unless `Infinity`/`NaN` can occur. An error thrown by `execute` reaches the script as an
-exception with the same message.
+The background half gets `relay.enabled()` and the same `relay.storage` as the side-panel half.
+Use storage to share state between them.
 
-Register a **tool** when the capability has nothing to do with scripting, or when its result
-should be something other than text (tools may return images).
+## Tools
+
+Relay is code-mode first: the browser plugin gives the model one tool, `execute`, and the model
+writes scripts that call `tools.page.*` and `tools.tabs.*`. Plugins cannot add to those scripts
+yet. Register a **tool** with `relay.registerTool` to give the agent a new capability; tools may
+return text or images.

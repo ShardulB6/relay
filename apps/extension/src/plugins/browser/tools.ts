@@ -6,7 +6,7 @@ import type {
   Page,
 } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 
-import { scriptTool, type ScriptApi } from "../../core/plugin.ts";
+import { scriptTool, type ScriptApi } from "./script-tool.ts";
 import { resolveRefInPage, snapshotInPage } from "./snapshot.ts";
 import { tabInfo, type AttachedTabs } from "./tabs.ts";
 
