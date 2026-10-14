@@ -6,17 +6,17 @@ An AI agent in your browser's sidebar, built to be extended. Relay follows the d
 - **Code mode.** The agent has one tool, `execute`. It writes Puppeteer scripts that run against
   your real tabs, instead of calling a fixed set of click/type tools.
 - **The agent loop runs in the side panel**, on pi's own `pi-agent-core` and `pi-ai` packages.
-- **A small desktop app (Tauri) acts as the proxy** for model requests and shows which browsers
-  are connected.
+- **A Cloudflare Worker you deploy yourself proxies model requests** for providers that do not
+  accept browser requests.
 - **Plugins** add tools, script APIs, slash commands, model providers, prompt text, UI and hooks.
 
 ```text
-┌──────────────── Chromium browser ─────────────────┐        ┌──── Relay Proxy app ────┐
-│ side panel (extension page)                       │  HTTP  │ 127.0.0.1:19790          │
-│   agent loop · plugins · credentials · UI ────────┼───────▶│ /proxy   → provider API  │
-│        │ MessagePort                              │   WS   │ /connect → browser list  │
-│   sandbox frame: Puppeteer + model-written script │◀──────▶│                          │
-│        │ CDP, piped through chrome.debugger       │        └──────────────────────────┘
+┌──────────────── Chromium browser ─────────────────┐        ┌── Relay proxy worker ──┐
+│ side panel (extension page)                       │ HTTPS  │ /?url=<target>          │
+│   agent loop · plugins · credentials · UI ────────┼───────▶│   → provider API        │
+│        │ MessagePort                              │        └─────────────────────────┘
+│   sandbox frame: Puppeteer + model-written script │
+│        │ CDP, piped through chrome.debugger       │
 │   your tabs                                       │
 └───────────────────────────────────────────────────┘
 ```
@@ -27,61 +27,43 @@ An AI agent in your browser's sidebar, built to be extended. Relay follows the d
 | ------------------------ | --------------------------------------------------------------------------------------------------------- |
 | `apps/extension`         | The MV3 extension: side panel (React with shadcn/ui), script sandbox, built-in plugins. Vite+ with CRXJS. |
 | `apps/extension/plugins` | Your plugins. See [plugins/README.md](apps/extension/plugins/README.md).                                  |
-| `apps/proxy`             | The Tauri app. Its window UI is a Vite+ app in `src/`.                                                    |
-| `apps/proxy/core`        | The proxy server as a plain Rust crate, with tests and a headless binary.                                 |
-| `apps/proxy/src-tauri`   | The Tauri shell around the core.                                                                          |
+| `apps/proxy`             | The proxy, a Cloudflare Worker deployed with Wrangler.                                                    |
 
 ## Getting started
 
-Requirements: Node, pnpm, a Chromium-family browser (Chrome 138 or newer), and for the proxy app
-[Rust and the Tauri prerequisites](https://tauri.app/start/prerequisites/).
+Requirements: Node, pnpm, a Chromium-family browser (Chrome 138 or newer), and for the proxy a
+Cloudflare account.
 
 ```bash
 pnpm install
 pnpm build        # builds the extension into apps/extension/dist
-pnpm proxy        # runs the Relay Proxy app (tauri dev)
 ```
 
 1. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select
    `apps/extension/dist`.
 2. Click the Relay toolbar button to open the side panel.
-3. Open **Settings** and connect a provider. Then pick a model in the header and start asking.
+3. Open **Settings**, set up [the proxy](#the-proxy) if your provider needs it, and connect a
+   provider. Then pick a model in the header and start asking.
    With a model that accepts images, paste, drop or attach PNG, JPEG, GIF or WebP files to
    send them along with your message. Large images are downscaled before sending.
 
-| Command                           | Does                                                                         |
-| --------------------------------- | ---------------------------------------------------------------------------- |
-| `pnpm dev`                        | Rebuilds the extension on every change. Reload the side panel to pick it up. |
-| `pnpm build`                      | Production build of the extension and the proxy window UI.                   |
-| `pnpm check`                      | Format, lint and type-check (`vp check`).                                    |
-| `pnpm test`                       | Unit tests (`vp test`).                                                      |
-| `pnpm proxy` / `pnpm proxy:build` | Run or package the proxy app.                                                |
-| `cargo test -p relay-proxy-core`  | Proxy tests. Run from `apps/proxy`.                                          |
-| `cargo run -p relay-proxy-core`   | The proxy without a window, for machines without a display.                  |
+| Command             | Does                                                                         |
+| ------------------- | ---------------------------------------------------------------------------- |
+| `pnpm dev`          | Rebuilds the extension on every change. Reload the side panel to pick it up. |
+| `pnpm build`        | Production build of the extension, and a dry-run bundle of the proxy.        |
+| `pnpm check`        | Format, lint and type-check (`vp check`).                                    |
+| `pnpm test`         | Unit tests (`vp test`).                                                      |
+| `pnpm proxy`        | Runs the proxy locally (`wrangler dev`).                                     |
+| `pnpm proxy:deploy` | Deploys the proxy to your Cloudflare account.                                |
 
 GitHub Actions runs CI on pull requests and pushes to `main`. Feature branch pushes
 are checked through their pull request, so they do not trigger a second CI run.
-It checks JavaScript formatting, lint and types, runs unit tests, builds both frontends,
-and checks Rust formatting, lints the full Rust workspace (including the Tauri shell),
-and runs the proxy tests. Rust checks use `cargo fmt --all -- --check` and
-`cargo clippy --locked --workspace --all-targets -- -D warnings` from `apps/proxy`.
+It checks formatting, lint and types, runs unit tests, and builds the extension and the proxy.
 
-To download ready-to-run builds, open **Actions → Build downloads → Run workflow**
-and select the branch to build. After the jobs finish, download the artifacts from
-the workflow run (retained for 30 days):
-
-- `relay-extension`: unzip it, then use **Load unpacked** in `chrome://extensions`
-  and select the folder containing `manifest.json`.
-- `relay-proxy-linux-x64`: install the `.deb`, or make the `.AppImage` executable
-  and run it.
-- `relay-proxy-windows-x64`: run the `.exe` or `.msi` installer.
-- `relay-proxy-macos-universal`: open the `.dmg` and drag the app into Applications.
-  This build supports both Apple Silicon and Intel Macs.
-
-Start the proxy app before using the extension. These builds do not require Node,
-pnpm, or Rust on your machine. The macOS and Windows installers are not signed with
-a distribution certificate; you may need to allow the app through your OS security
-prompt. The manual workflow becomes available after it is merged into `main`.
+To download a ready-to-run extension, open **Actions → Build downloads → Run workflow**
+and select the branch to build. After the job finishes, download `relay-extension` from
+the workflow run (retained for 30 days), unzip it, then use **Load unpacked** in
+`chrome://extensions` and select the folder containing `manifest.json`.
 
 ## Providers
 
@@ -115,16 +97,24 @@ banner; Relay detaches when the agent is idle.
 ## The proxy
 
 Provider APIs often reject requests that carry a browser `Origin`, or do not answer CORS at all.
-The proxy forwards `ANY /proxy?url=<target>`, strips browser-only headers (`Origin`, `Cookie`,
-`Referer`, `Sec-*`), streams the response back and adds CORS headers. It keeps no credentials:
-they travel with each request from the extension.
+The proxy is a Cloudflare Worker in `apps/proxy` that forwards `ANY /?url=<target>`, strips
+browser-only headers (`Origin`, `Cookie`, `Referer`, `Sec-*`), streams the response back and
+adds CORS headers. It keeps no credentials: they travel with each request from the extension.
 
-It listens on `127.0.0.1:19790` (`RELAY_PROXY_PORT` changes the port; set the same address in
-the extension's settings) and only serves requests whose `Origin` is a browser extension, so a
-web page cannot use it. Other extensions installed in your browser could.
+Every request must carry a shared secret, so your deployment is not an open proxy. To deploy:
 
-You can turn the proxy off in settings. Relay then calls providers directly, which works only
-for APIs that allow browser origins.
+```bash
+cd apps/proxy
+pnpm exec wrangler secret put RELAY_TOKEN   # choose a long random value
+pnpm proxy:deploy
+```
+
+Then in Relay's **Settings → Proxy**, enter the worker's URL and the same token. For local
+development, put `RELAY_TOKEN=<value>` in `apps/proxy/.dev.vars`, run `pnpm proxy`, and use
+`http://localhost:8787` as the address.
+
+Leave the address empty to call providers directly, which works only for APIs that allow
+browser origins.
 
 ## Userscripts
 

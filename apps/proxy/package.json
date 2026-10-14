@@ -4,19 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vp dev",
-    "build": "tsc && vp build",
-    "tauri": "tauri",
-    "app": "tauri dev",
-    "app:build": "tauri build"
-  },
-  "dependencies": {
-    "@tauri-apps/api": "^2.12.1"
+    "dev": "wrangler dev",
+    "build": "tsc && wrangler deploy --dry-run --outdir dist",
+    "test": "vp test run",
+    "deploy": "wrangler deploy"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.12.1",
     "typescript": "catalog:",
     "vite": "catalog:",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "wrangler": "^4.149.0"
   }
 }

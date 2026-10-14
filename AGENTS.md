@@ -11,6 +11,4 @@ runtime versions directly. Breaking changes are acceptable during this phase.
 - Use defaults to initialize new data, not to fill missing fields in older stored records.
 - Keep validation, error handling, and recovery needed by current features.
 
-Validate changes with `pnpm check`, `pnpm test`, and `pnpm build`. For Rust changes, run
-`cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`,
-and `cargo test --locked -p relay-proxy-core` from `apps/proxy`.
+Validate changes with `pnpm check`, `pnpm test`, and `pnpm build`.

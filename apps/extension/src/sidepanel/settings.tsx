@@ -43,17 +43,9 @@ import {
 import { Switch } from "@/components/ui/switch";
 
 import type { RelayApp } from "../core/app.ts";
-import type { ProxyStatus } from "../core/proxy.ts";
 import { settingsAtom, updateSettingsAtom } from "../core/settings.ts";
 
 const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
-
-const PROXY_STATUS_TEXT: Record<ProxyStatus, string> = {
-  off: "Off. Requests go straight to the provider.",
-  connecting: "Connecting…",
-  connected: "Connected to the Relay Proxy app.",
-  unreachable: "Not reachable. Start the Relay Proxy app.",
-};
 
 /** A provider login in progress, shown as a dialog. */
 export interface LoginDialogState {
@@ -223,7 +215,7 @@ export function SettingsView({
   auth: ReadonlyMap<string, AuthCheck | undefined>;
   actions: SettingsActions;
 }) {
-  const { proxy, models, host } = app;
+  const { models, host } = app;
   const value = useAtomValue(settingsAtom);
   const updateSettings = useSetAtom(updateSettingsAtom);
 
@@ -246,31 +238,39 @@ export function SettingsView({
       <div className="flex min-h-0 flex-1 flex-col gap-8 overflow-y-auto p-3">
         <FieldSet>
           <FieldLegend>Proxy</FieldLegend>
+          <FieldDescription>
+            Your Relay proxy worker. Leave the address empty to call providers directly, which works
+            only for APIs that allow browser requests.
+          </FieldDescription>
           <FieldGroup>
-            <Field orientation="horizontal">
-              <FieldContent>
-                <FieldLabel htmlFor="use-proxy">Use the Relay Proxy app</FieldLabel>
-                <FieldDescription>{PROXY_STATUS_TEXT[proxy.status]}</FieldDescription>
-              </FieldContent>
-              <Switch
-                id="use-proxy"
-                checked={value.useProxy}
-                onCheckedChange={(useProxy) => void updateSettings({ useProxy })}
-              />
-            </Field>
-            <Field data-disabled={!value.useProxy}>
-              <FieldLabel htmlFor="proxy-url">Proxy address</FieldLabel>
+            <Field>
+              <FieldLabel htmlFor="proxy-url">Address</FieldLabel>
               <Input
                 id="proxy-url"
                 type="url"
-                // Uncontrolled: the address is saved when the field is left, not on each key.
+                placeholder="https://relay-proxy.example.workers.dev"
+                // Uncontrolled: saved when the field is left, not on each key.
                 key={value.proxyUrl}
                 defaultValue={value.proxyUrl}
-                disabled={!value.useProxy}
                 onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
                 onBlur={(event) => {
-                  const proxyUrl = event.target.value.trim().replace(/\/+$/, "");
+                  const proxyUrl = event.target.value.trim();
                   if (proxyUrl !== value.proxyUrl) void updateSettings({ proxyUrl });
+                }}
+              />
+            </Field>
+            <Field data-disabled={!value.proxyUrl}>
+              <FieldLabel htmlFor="proxy-token">Token</FieldLabel>
+              <Input
+                id="proxy-token"
+                type="password"
+                key={value.proxyToken}
+                defaultValue={value.proxyToken}
+                disabled={!value.proxyUrl}
+                onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
+                onBlur={(event) => {
+                  const proxyToken = event.target.value.trim();
+                  if (proxyToken !== value.proxyToken) void updateSettings({ proxyToken });
                 }}
               />
             </Field>

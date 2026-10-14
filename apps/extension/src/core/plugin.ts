@@ -188,6 +188,6 @@ export interface RelayAPI {
   readonly models: MutableModels;
   /** Persistent storage private to this plugin. */
   readonly storage: KeyValueStore;
-  /** `fetch` that goes through the Relay Proxy app when it is enabled. */
+  /** `fetch` that goes through the Relay proxy when one is set. */
   readonly fetch: typeof fetch;
 }
