@@ -1,4 +1,4 @@
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { storage } from "@wxt-dev/storage";
 import { atom } from "jotai";
 
@@ -10,7 +10,7 @@ export interface Settings {
   /** Route provider requests through the proxy. Off = call provider APIs directly. */
   useProxy: boolean;
   model?: { provider: string; id: string };
-  thinkingLevel: ThinkingLevel;
+  thinkingLevel: ModelThinkingLevel;
   /** Plugin ids that should not be loaded. Takes effect on reload. */
   disabledPlugins: string[];
 }

@@ -1,6 +1,18 @@
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, ToolCall, ToolResultMessage } from "@earendil-works/pi-ai";
-import { CheckIcon, ChevronRightIcon, CircleSlashIcon, CircleXIcon } from "lucide-react";
+import type {
+  AssistantMessage,
+  ImageContent,
+  ToolCall,
+  ToolResultMessage,
+  UserMessage,
+} from "@earendil-works/pi-ai";
+import type { EntryRecord, NestedToolSlot, ToolSlot } from "@earendil-works/pi-durable";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  CircleSlashIcon,
+  CircleXIcon,
+  RotateCwIcon,
+} from "lucide-react";
 import { Component, useState, type ReactNode } from "react";
 
 import { ToolOutput } from "@/components/tool-output";
@@ -20,6 +32,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 
 import type { RelayApp } from "../core/app.ts";
+import { USER_ENTRY, type UserEntryData } from "../core/session.ts";
 import { Markdown } from "./markdown.tsx";
 
 function text(content: ToolResultMessage["content"]): string {
@@ -57,32 +70,39 @@ function ToolCallView({
   result: ToolResultMessage | undefined;
 }) {
   const { session, host } = app;
-  const isRunning = !result && (session.pendingToolCalls.has(call.id) || session.isRunning);
+  const live = session.live;
+  const slot: ToolSlot | undefined = live.tools?.find((candidate) => candidate.callId === call.id);
+  const isRunning = !result && session.isRunning && (slot === undefined || slot.status !== "done");
   const isError = result?.isError ?? false;
-  const tool = host.tools.find((candidate) => candidate.name === call.name);
-  const renderer = host.toolRenderers.get(call.name);
+  const view = host.toolViews.get(call.name);
   const status = isRunning ? "running" : isError ? "error" : result ? "done" : "stopped";
   // Details stay open while there is something to watch or fix, unless the user chose otherwise.
   const [chosen, setChosen] = useState<boolean>();
   const open = chosen ?? (isRunning || isError);
+  const nested: NestedToolSlot[] = (live.nestedTools ?? []).filter(
+    (candidate) => candidate.parentCallId === call.id,
+  );
 
   let body: ReactNode;
-  if (renderer) {
+  if (view?.render) {
     try {
-      body = renderer({
+      body = view.render({
         args: call.arguments,
         result: result && { content: result.content, details: result.details },
         isError,
         isRunning,
+        output: slot?.output,
+        nested,
       });
     } catch (error) {
       body = <ToolOutput>Renderer failed: {String(error)}</ToolOutput>;
     }
   } else {
+    const output = result ? text(result.content) : slot?.output;
     body = (
       <>
         <ToolOutput>{JSON.stringify(call.arguments ?? {}, null, 2)}</ToolOutput>
-        {result ? <ToolOutput>{text(result.content)}</ToolOutput> : null}
+        {output ? <ToolOutput>{output}</ToolOutput> : null}
       </>
     );
   }
@@ -94,7 +114,7 @@ function ToolCallView({
       >
         <MarkerIcon>{STATUS_ICON[status]}</MarkerIcon>
         <MarkerContent className={isRunning ? "shimmer" : undefined}>
-          {tool?.label ?? call.name}
+          {view?.label ?? call.name}
           <span className="sr-only">: {status}</span>
         </MarkerContent>
         <ChevronRightIcon className="size-3.5! transition-transform group-data-panel-open/tool:rotate-90" />
@@ -175,15 +195,17 @@ function AssistantView({
   );
 }
 
-function UserView({ message }: { message: Extract<AgentMessage, { role: "user" }> }) {
-  const blocks = typeof message.content === "string" ? [] : message.content;
-  const text =
-    typeof message.content === "string"
-      ? message.content
-      : blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-  const images = blocks.filter((block) => block.type === "image");
+function UserView({
+  text,
+  images,
+  queued = false,
+}: {
+  text: string;
+  images: readonly ImageContent[];
+  queued?: boolean;
+}) {
   return (
-    <Message align="end">
+    <Message align="end" className={queued ? "opacity-60" : undefined}>
       <MessageContent>
         {images.length > 0 ? (
           <div className="flex flex-wrap justify-end gap-1.5">
@@ -207,54 +229,100 @@ function UserView({ message }: { message: Extract<AgentMessage, { role: "user" }
   );
 }
 
+function images(content: UserMessage["content"]): ImageContent[] {
+  return typeof content === "string" ? [] : content.filter((block) => block.type === "image");
+}
+
+/** What to show of a user entry: what the user typed, without the ambient context. */
+function userView(entry: EntryRecord, message: UserMessage): ReactNode {
+  if (entry.kind === USER_ENTRY) {
+    return (
+      <UserView
+        text={(entry.data as unknown as UserEntryData).text}
+        images={images(message.content)}
+      />
+    );
+  }
+  const content = message.content;
+  const plain =
+    typeof content === "string"
+      ? content
+      : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+  return <UserView text={plain} images={images(content)} />;
+}
+
+function Notice({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
+  return (
+    <Marker role="status">
+      {icon ? <MarkerIcon>{icon}</MarkerIcon> : null}
+      <MarkerContent>{children}</MarkerContent>
+    </Marker>
+  );
+}
+
 /** The conversation, with each tool result shown inside the call that produced it. */
 export function Transcript({ app }: { app: RelayApp }) {
   const { session } = app;
+  const { entries } = session.view;
+  const { generation, compactions, compactionFailure } = session.live;
   const results = new Map<string, ToolResultMessage>();
-  for (const message of session.messages) {
-    if (message.role === "toolResult") results.set(message.toolCallId, message);
+  for (const entry of entries) {
+    const message = entry.model?.[0];
+    if (message?.role === "toolResult") results.set(message.toolCallId, message);
   }
-  const streaming = session.streamingMessage;
+  const streaming = generation?.message as AssistantMessage | undefined;
+
+  const rows: { key: string; anchor?: boolean; node: ReactNode }[] = [];
+  for (const entry of entries) {
+    const message = entry.model?.[0];
+    if (entry.kind === "pi.compaction") {
+      rows.push({ key: String(entry.id), node: <Notice>Earlier messages were summarized</Notice> });
+    } else if (message?.role === "user" && entry.kind !== "pi.reset") {
+      rows.push({ key: String(entry.id), anchor: true, node: userView(entry, message) });
+    } else if (message?.role === "assistant") {
+      rows.push({
+        key: String(entry.id),
+        node: <AssistantView app={app} message={message} results={results} streaming={false} />,
+      });
+    }
+    // Tool results render inside their call; system and reset entries are for the model.
+  }
+  for (const item of session.inbox) {
+    if (item.mode === "write") continue;
+    const data = item.entry?.data as UserEntryData | undefined;
+    const content = item.content as UserMessage["content"];
+    rows.push({
+      key: `queued-${item.id}`,
+      node: <UserView text={data?.text ?? ""} images={images(content)} queued />,
+    });
+  }
 
   return (
     <MessageScrollerProvider autoScroll defaultScrollPosition="end">
       <MessageScroller className="flex-1">
         <MessageScrollerViewport>
           <MessageScrollerContent className="gap-4 p-3">
-            {session.messages.map((message, index) => {
-              // Tool results render inside their call; context and system messages are for
-              // the model.
-              if (message.role !== "user" && message.role !== "assistant") return null;
-              return (
-                // Messages carry no id; their position in the transcript is stable.
-                <MessageScrollerItem
-                  key={index}
-                  messageId={String(index)}
-                  scrollAnchor={message.role === "user"}
-                >
-                  {message.role === "user" ? (
-                    <UserView message={message} />
-                  ) : (
-                    <AssistantView
-                      app={app}
-                      message={message}
-                      results={results}
-                      streaming={false}
-                    />
-                  )}
-                </MessageScrollerItem>
-              );
-            })}
-            {streaming?.role === "assistant" ? (
-              // Keyed like the message it becomes, so finishing does not remount it.
-              <MessageScrollerItem
-                key={session.messages.length}
-                messageId={String(session.messages.length)}
-              >
+            {rows.map((row) => (
+              <MessageScrollerItem key={row.key} messageId={row.key} scrollAnchor={row.anchor}>
+                {row.node}
+              </MessageScrollerItem>
+            ))}
+            {streaming ? (
+              <MessageScrollerItem key="streaming" messageId="streaming">
                 <AssistantView app={app} message={streaming} results={results} streaming />
               </MessageScrollerItem>
             ) : null}
-            {session.isRunning && !streaming ? (
+            {generation?.retry ? (
+              <MessageScrollerItem key="retry">
+                <Notice icon={<RotateCwIcon />}>Retrying: {generation.retry.error}</Notice>
+              </MessageScrollerItem>
+            ) : null}
+            {compactions?.some((compaction) => compaction.blocking) ? (
+              <MessageScrollerItem key="compacting">
+                <Notice icon={<Spinner />}>Summarizing earlier messages…</Notice>
+              </MessageScrollerItem>
+            ) : null}
+            {session.isRunning && !streaming && !session.live.tools ? (
               <MessageScrollerItem key="working">
                 <Marker role="status">
                   <MarkerIcon>
@@ -262,6 +330,15 @@ export function Transcript({ app }: { app: RelayApp }) {
                   </MarkerIcon>
                   <MarkerContent className="shimmer">Working…</MarkerContent>
                 </Marker>
+              </MessageScrollerItem>
+            ) : null}
+            {compactionFailure ? (
+              <MessageScrollerItem key="compaction-failure">
+                <Alert variant="destructive">
+                  <AlertDescription className="wrap-anywhere">
+                    Summarizing earlier messages failed: {compactionFailure.error}
+                  </AlertDescription>
+                </Alert>
               </MessageScrollerItem>
             ) : null}
             {session.error ? (

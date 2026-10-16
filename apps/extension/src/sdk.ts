@@ -1,4 +1,4 @@
-// Public surface for plugins: `import { definePlugin, Type } from "@relay/sdk"`.
+// Public surface for plugins: `import { definePlugin, defineExtension, defineTool, Type } from "@relay/sdk"`.
 
 export { defineBackgroundPlugin, definePlugin } from "./core/plugin.ts";
 export type {
@@ -7,7 +7,6 @@ export type {
   Command,
   HookEventMap,
   HookResultMap,
-  PromptSection,
   RelayAPI,
   RelayEventHandler,
   RelayEventMap,
@@ -16,12 +15,22 @@ export type {
   SessionAPI,
   SettingsSection,
   ToolRenderContext,
-  ToolRenderer,
+  ToolView,
   UiAPI,
 } from "./core/plugin.ts";
 export type { KeyValueStore } from "./core/storage.ts";
 
+// Extensions (tools, prompt sections, hooks) are pi-durable's.
+export {
+  defineExtension,
+  defineTool,
+  hook,
+  section,
+  ToolTask,
+  wrapTool,
+} from "@earendil-works/pi-durable";
+export type { Extension, ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
+
 // Tool parameter schemas (TypeBox) from pi.
 export { Type } from "@earendil-works/pi-ai";
 export type { Model, Static } from "@earendil-works/pi-ai";
-export type { AgentMessage, AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";

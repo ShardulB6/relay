@@ -1,14 +1,17 @@
-import { createModels, type MutableModels } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels, type Models, type MutableModels } from "@earendil-works/pi-ai";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { storage } from "@wxt-dev/storage";
 import { createStore, type Store } from "jotai";
 
 import { StoredCredentials } from "./credentials.ts";
+import { openConversationStorage } from "./durable/open.ts";
 import { Emitter } from "./events.ts";
 import { PluginHost } from "./host.ts";
 import type { RelayPlugin, UiAPI } from "./plugin.ts";
 import { registerProviders } from "./providers/index.ts";
 import { ProxyClient } from "./proxy.ts";
-import { AgentSession } from "./session.ts";
+import { AgentSession, coreExtension } from "./session.ts";
 import { settingsAtom } from "./settings.ts";
 import { chromeStore } from "./storage.ts";
 
@@ -45,14 +48,33 @@ export interface RelayApp {
   credentials: StoredCredentials;
   models: MutableModels;
   host: PluginHost;
+  /** Runs and stores conversations. */
+  harness: Harness;
   session: AgentSession;
   ui: UiBridge;
   /** Stable id of this installation; some providers want one when signing in. */
   deviceId: string;
 }
 
+/** `models` with every model request, the agent's and compaction's, sent through `fetch`. */
+function withFetch(models: Models, fetch: typeof globalThis.fetch): Models {
+  return new Proxy(models, {
+    get(target, key) {
+      if (key === "streamSimple" || key === "completeSimple") {
+        const request = target[key].bind(target);
+        return (...[model, context, options]: Parameters<typeof request>) =>
+          request(model, context, { ...options, fetch });
+      }
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 /** Build the object graph and load plugins. The UI renders from the returned app. */
 export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
+  // First, so a second window's panel stops before plugins start.
+  const conversations = await openConversationStorage();
   const store = createStore();
   await store.set(settingsAtom.sync);
   let deviceId = await deviceIdItem.getValue();
@@ -70,10 +92,13 @@ export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
   });
   registerProviders(models, proxy.fetch);
   const ui = new UiBridge();
+  const registry = createRegistry();
+  registry.install(coreExtension);
 
   // The host hands `session` to plugins lazily because the session needs the host first.
   const sessionRef: { current?: AgentSession } = {};
   const host = new PluginHost({
+    registry,
     models,
     fetch: proxy.fetch,
     ui,
@@ -82,11 +107,22 @@ export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
       return sessionRef.current;
     },
   });
-  const session = new AgentSession({ host, models, store, fetch: proxy.fetch });
-  sessionRef.current = session;
-
   await host.load(plugins, store.get(settingsAtom).disabledPlugins);
   proxy.start();
+
+  const harness = await Harness.open(
+    conversations,
+    {
+      models: withFetch(models, proxy.fetch),
+      registry,
+      // Browser actions must not interleave.
+      settings: { toolExecution: "sequential" },
+      onReport: (error) => console.error("[relay]", error),
+    },
+    BACKGROUND_CONTEXT,
+  );
+  const session = new AgentSession({ harness, host, models, store });
+  sessionRef.current = session;
   await session.start();
-  return { store, proxy, credentials, models, host, session, ui, deviceId };
+  return { store, proxy, credentials, models, host, harness, session, ui, deviceId };
 }

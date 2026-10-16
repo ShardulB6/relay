@@ -1,4 +1,4 @@
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { AuthCheck, AuthEvent, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
 import { useAtomValue, useSetAtom } from "jotai";
 import type { ReactNode, SubmitEvent } from "react";
@@ -46,7 +46,7 @@ import type { RelayApp } from "../core/app.ts";
 import type { ProxyStatus } from "../core/proxy.ts";
 import { settingsAtom, updateSettingsAtom } from "../core/settings.ts";
 
-const THINKING_LEVELS: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
+const THINKING_LEVELS: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh"];
 
 const PROXY_STATUS_TEXT: Record<ProxyStatus, string> = {
   off: "Off. Requests go straight to the provider.",

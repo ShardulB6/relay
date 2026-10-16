@@ -1,52 +1,23 @@
-import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { Type, type ImageContent, type TextContent } from "@earendil-works/pi-ai";
-import { CodeMode, Extension } from "@opencode/codemode";
-import { Effect } from "effect";
+import { InlineCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
+import { defineExtension, section } from "@earendil-works/pi-durable";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import quickjsUrl from "quickjs-wasi/quickjs.wasm?url";
 
 import { definePlugin } from "../../core/plugin.ts";
 import { LIFELINE_PORT } from "./background.ts";
-import { SCRIPTING_PROMPT, scriptToolsPrompt } from "./prompt.ts";
+import { BROWSER_PROMPT } from "./prompt.ts";
 import { AttachedTabs } from "./tabs.ts";
-import { browserApis } from "./tools.ts";
-import { renderExecute } from "./view.tsx";
-
-const DEFAULT_TIMEOUT_MS = 60_000;
-/** Budget for the script's result and console output together. */
-const MAX_OUTPUT_BYTES = 30_000;
-
-const timers = Extension.make({
-  name: "timers",
-  globals: { sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) },
-});
-
-function describe(diagnostic: CodeMode.Diagnostic): string {
-  const hints = (diagnostic.suggestions ?? []).filter((hint) => !diagnostic.message.includes(hint));
-  return [`${diagnostic.kind}: ${diagnostic.message}`, ...hints].join("\n");
-}
-
-function formatResult(result: CodeMode.Result): string {
-  const parts: string[] = [];
-  if (result.logs?.length) parts.push(`Console:\n${result.logs.join("\n")}`);
-  if (result.ok) {
-    const value = result.value;
-    parts.push(`Result:\n${typeof value === "string" ? value : JSON.stringify(value, null, 2)}`);
-    if (result.warnings?.length) {
-      parts.push(`Warnings:\n${result.warnings.map(describe).join("\n")}`);
-    }
-  } else {
-    parts.push(`Error:\n${describe(result.error)}`);
-  }
-  return parts.join("\n\n");
-}
+import { BROWSER_NAMESPACES, browserTools } from "./tools.ts";
+import { codemodeView } from "./view.tsx";
 
 /**
- * Code-mode browser control: instead of one tool per action, the model writes a script that
- * calls browser tools. @opencode/codemode interprets it, so no eval is needed.
+ * Code-mode browser control: instead of one tool per action, the model writes a script that calls
+ * browser tools. pi's code mode runs it in a QuickJS sandbox and resumes it after a restart.
  */
 export default definePlugin({
   id: "browser",
   name: "Browser scripting",
-  description: "Lets the agent control tabs by writing scripts (the execute tool).",
+  description: "Lets the agent control tabs by writing scripts (the codemode tool).",
   setup(relay) {
     // If the side panel closes mid-run, nothing in this page gets to detach the debugger, so
     // the service worker is told which tabs are attached and detaches them when the port drops.
@@ -74,62 +45,23 @@ export default definePlugin({
     });
     window.addEventListener("pagehide", () => tabs.detachAll());
 
-    relay.registerPromptSection({ id: "browser", order: 10, content: SCRIPTING_PROMPT });
-    relay.registerPromptSection({
-      id: "browser-script-tools",
-      order: 11,
-      content: scriptToolsPrompt(browserApis({ tabs, activeTabId: undefined, images: [] })),
-    });
-
-    const parameters = Type.Object({
-      code: Type.String({
-        description:
-          "Script to run. Top-level await is available. The final expression is the result, or use `return`.",
+    relay.registerExtension(
+      defineExtension({
+        name: "browser",
+        tools: browserTools(tabs),
+        sections: [section("browser", () => BROWSER_PROMPT, { tag: false })],
       }),
-      timeoutMs: Type.Optional(
-        Type.Number({ description: "Time limit in milliseconds. Default 60000." }),
-      ),
-    });
-    const execute: AgentTool<typeof parameters> = {
-      name: "execute",
-      label: "Run script",
-      description:
-        "Run a script that inspects and controls the user's tabs through tools.*. See the Browser scripting section.",
-      parameters,
-      executionMode: "sequential",
-      async execute(_toolCallId, params, signal) {
-        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-        const images: ImageContent[] = [];
-        const runtime = CodeMode.make({
-          tools: Object.fromEntries(
-            browserApis({ tabs, activeTabId: tab?.id, images }).map((api) => [api.name, api.tools]),
-          ),
-          extensions: [timers],
-          limits: {
-            timeoutMs: params.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-            maxOutputBytes: MAX_OUTPUT_BYTES,
-          },
-        });
-        const result = await Effect.runPromise(runtime.execute(params.code), { signal });
-        const text = formatResult(result);
-        // Thrown errors reach the model as an error result.
-        if (!result.ok) throw new Error(text);
-
-        const acceptsImages = relay.session.model?.input.includes("image") ?? false;
-        const omitted =
-          images.length > 0 && !acceptsImages
-            ? `\n\n(${images.length} image(s) omitted: the current model does not accept images. Read the page as text instead.)`
-            : "";
-        const content: (TextContent | ImageContent)[] = [
-          { type: "text", text: text + omitted },
-          ...(acceptsImages ? images : []),
-        ];
-        return { content, details: { toolCalls: result.toolCalls.length, images: images.length } };
-      },
-    };
-    relay.registerTool(execute);
-
-    relay.registerToolRenderer("execute", renderExecute);
+    );
+    relay.registerExtension(
+      createCodemodeExtension({
+        sandbox: new InlineCodemodeSandbox({
+          wasm: WebAssembly.compileStreaming(fetch(quickjsUrl)),
+        }),
+        namespaces: BROWSER_NAMESPACES,
+        models: false,
+      }),
+    );
+    relay.registerToolView("codemode", codemodeView);
 
     relay.on("before_agent_start", async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -138,6 +70,6 @@ export default definePlugin({
     });
 
     // Stop debugging tabs once the agent is idle so the browser's debugging banner goes away.
-    relay.on("agent_end", () => tabs.detachAll());
+    relay.on("run_end", () => tabs.detachAll());
   },
 });

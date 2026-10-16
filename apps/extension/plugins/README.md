@@ -20,66 +20,106 @@ export default definePlugin({
 });
 ```
 
-The built-in browser control and session persistence are plugins too, written against this same
-API. They live in `src/plugins/` and are good references. Model providers are part of the core;
-plugins cannot add them.
+The built-in browser control is a plugin too, written against this same API. It lives in
+`src/plugins/browser/` and is a good reference. Model providers are part of the core; plugins
+cannot add them.
+
+The agent runs on [pi-durable](https://www.npmjs.com/package/@earendil-works/pi-durable), which
+stores every conversation in SQLite in the extension's private file system. What the model sees and
+what it can call (tools, system prompt sections, hooks on tool calls) are pi-durable
+**extensions**, which a plugin installs with `relay.registerExtension`.
 
 ## What a plugin can do
 
-| Call                                             | Purpose                                                                           |
-| ------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `relay.on(event, handler)`                       | React to agent events, or change behavior through hooks (below).                  |
-| `relay.registerTool(tool)`                       | Add a tool the model can call directly.                                           |
-| `relay.registerCommand(name, command)`           | Add a `/name` command to the composer.                                            |
-| `relay.registerPromptSection(section)`           | Add text to the system prompt.                                                    |
-| `relay.registerToolRenderer(toolName, renderer)` | Control how a tool call looks in the transcript.                                  |
-| `relay.registerSettingsSection(section)`         | Add a section to the settings view.                                               |
-| `relay.session`                                  | `prompt()`, `abort()`, `reset()`, `restore()`, `setModel()`, `messages`, `model`. |
-| `relay.storage`                                  | Storage private to the plugin: `get`, `set`, `delete`, `keys`, `watch`.           |
-| `relay.ui`                                       | `notify()`, `openSettings()`, `refresh()`.                                        |
-| `relay.fetch`                                    | `fetch` that goes through the Relay Proxy app when the proxy is on.               |
-| `relay.models`                                   | The pi-ai model collection (providers, models, auth), read-only.                  |
+| Call                                     | Purpose                                                                    |
+| ---------------------------------------- | -------------------------------------------------------------------------- |
+| `relay.on(event, handler)`               | React to agent events, or change behavior through hooks (below).           |
+| `relay.registerExtension(extension)`     | Add tools, system prompt sections and tool hooks (pi-durable extension).   |
+| `relay.registerCommand(name, command)`   | Add a `/name` command to the composer.                                     |
+| `relay.registerToolView(toolName, view)` | Control how a tool call looks in the transcript.                           |
+| `relay.registerSettingsSection(section)` | Add a section to the settings view.                                        |
+| `relay.session`                          | `prompt()`, `abort()`, `reset()`, `setModel()`, `conversationId`, `model`. |
+| `relay.storage`                          | Storage private to the plugin: `get`, `set`, `delete`, `keys`, `watch`.    |
+| `relay.ui`                               | `notify()`, `openSettings()`, `refresh()`.                                 |
+| `relay.fetch`                            | `fetch` that goes through the Relay Proxy app when the proxy is on.        |
+| `relay.models`                           | The pi-ai model collection (providers, models, auth), read-only.           |
 
-## Hooks
+## Extensions
+
+`@relay/sdk` re-exports pi-durable's `defineExtension`, `defineTool`, `section` and `hook`, and
+TypeBox's `Type` for tool schemas. An extension applies to every conversation from the next model
+request on.
+
+```ts
+import { defineExtension, defineTool, hook, section, ToolTask, Type } from "@relay/sdk";
+
+relay.registerExtension(
+  defineExtension({
+    name: "weather",
+    sections: [section("weather", () => "Use the weather tool for forecasts.")],
+    tools: [
+      defineTool({
+        name: "weather",
+        description: "The forecast for a city.",
+        parameters: Type.Object({ city: Type.String() }),
+        execute: async ({ city }) => ({
+          output: [{ type: "text", text: await forecast(city) }],
+        }),
+      }),
+    ],
+  }),
+);
+```
+
+A tool is offered to the model directly unless it sets `callers: ["tools"]`; then only scripts
+call it (see [Tools](#tools)).
+
+Hooks run inside the agent. A `beforeTool` hook can refuse a call:
+
+```ts
+// Refuse scripts while the active tab is a banking site.
+hook(ToolTask, {
+  beforeTool: async (call) => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (call.name === "codemode" && tab?.url?.includes("mybank.example")) {
+      return { block: "Scripts are not allowed on this site." };
+    }
+  },
+});
+```
+
+## Events
 
 Handlers for these events may return a value:
 
-| Event                | Return                            | Effect                                                        |
-| -------------------- | --------------------------------- | ------------------------------------------------------------- |
-| `input`              | `{ text }` or `{ handled: true }` | Rewrite or consume what the user typed.                       |
-| `before_agent_start` | `{ context }`                     | Give the model extra information for this prompt.             |
-| `context`            | `{ messages }`                    | Change the transcript sent to the model (pruning, redaction). |
-| `tool_call`          | `{ block: true, reason }`         | Refuse a tool call before it runs.                            |
-| `tool_result`        | `{ content, details, isError }`   | Rewrite a tool result.                                        |
+| Event                | Return                            | Effect                                            |
+| -------------------- | --------------------------------- | ------------------------------------------------- |
+| `input`              | `{ text }` or `{ handled: true }` | Rewrite or consume what the user typed.           |
+| `before_agent_start` | `{ context }`                     | Give the model extra information for this prompt. |
 
-These only notify: `session_start`, `agent_start`, `agent_end`, `turn_start`, `turn_end`,
-`message_start`, `message_update`, `message_end`, `tool_execution_start`,
-`tool_execution_update`, `tool_execution_end`.
-
-```ts
-// Ask before the agent runs a script on a banking site.
-relay.on("tool_call", async ({ toolName }) => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (toolName === "execute" && tab?.url?.includes("mybank.example")) {
-    return { block: true, reason: "Scripts are not allowed on this site." };
-  }
-});
-```
+`conversation_start` (`reason: "startup" | "new"`) notifies when the side panel opens a
+conversation. pi-durable's agent events of the open conversation notify too: `run_start`,
+`run_end`, `turn_start`, `turn_end`, `message_start`, `message_update`, `message_end`,
+`tool_execution_start`, `tool_execution_update`, `tool_execution_end` and others. They are
+delivered after they are stored, so a run that continues after the panel reopens notifies again.
 
 ## UI
 
 The side panel is React with [shadcn/ui](https://ui.shadcn.com) components (Base UI, Tailwind).
-A tool renderer or a settings section returns a React node, so name the file `index.tsx`:
+A tool view or a settings section returns a React node, so name the file `index.tsx`:
 
 ```tsx
 import { Badge } from "@/components/ui/badge";
 
-relay.registerToolRenderer("lookup", ({ args, result, isRunning }) => (
-  <Badge variant="secondary">{isRunning ? "Looking up…" : "Done"}</Badge>
-));
+relay.registerToolView("lookup", {
+  label: "Look up",
+  render: ({ isRunning }) => (
+    <Badge variant="secondary">{isRunning ? "Looking up…" : "Done"}</Badge>
+  ),
+});
 ```
 
-The renderer is called while the transcript renders. Return an element of your own component
+`render` is called while the transcript renders. Return an element of your own component
 (`<Lookup {...context} />`) if you need hooks. The components already installed are in
 `src/components/ui`; add another with `pnpm dlx shadcn@latest add <name>` from `apps/extension`.
 
@@ -110,7 +150,7 @@ Use storage to share state between them.
 
 ## Tools
 
-Relay is code-mode first: the browser plugin gives the model one tool, `execute`, and the model
-writes scripts that call `tools.page.*` and `tools.tabs.*`. Plugins cannot add to those scripts
-yet. Register a **tool** with `relay.registerTool` to give the agent a new capability; tools may
-return text or images.
+Relay is code-mode first: the model gets one tool, `codemode`, and writes scripts that call
+`tools.page_*` and `tools.tabs_*`. Any tool with `callers: ["tools"]` is callable from scripts;
+one with a `structuredOutputSchema` returns its `structuredOutput` to the script, and one without
+returns its text output. Tools may return text or images.

@@ -17,6 +17,10 @@ export default defineManifest({
   action: { default_title: "Open Relay" },
   background: { service_worker: "src/background.ts", type: "module" },
   side_panel: { default_path: "sidepanel.html" },
+  // SQLite (conversation storage) and QuickJS (the agent's scripts) are WebAssembly.
+  content_security_policy: {
+    extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+  },
   permissions: ["sidePanel", "debugger", "tabs", "storage", "unlimitedStorage"],
   // Only the local proxy app; provider APIs are reached through it.
   host_permissions: ["http://127.0.0.1/*", "http://localhost/*"],

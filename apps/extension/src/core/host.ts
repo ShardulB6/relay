@@ -1,22 +1,23 @@
-import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import type { Models } from "@earendil-works/pi-ai";
+import type { AgentEvent, Registry } from "@earendil-works/pi-durable";
 
 import type {
   Command,
   HookEventMap,
   HookResultMap,
-  PromptSection,
   RelayAPI,
   RelayEventName,
   RelayPlugin,
   SessionAPI,
   SettingsSection,
-  ToolRenderer,
+  ToolView,
   UiAPI,
 } from "./plugin.ts";
 import { chromeStore } from "./storage.ts";
 
 export interface HostDependencies {
+  /** Where plugins' pi-durable extensions are installed. */
+  registry: Registry;
   models: Models;
   fetch: typeof fetch;
   ui: UiAPI;
@@ -40,11 +41,8 @@ interface Handler {
 /** Loads plugins and holds everything they register. */
 export class PluginHost {
   readonly plugins: LoadedPlugin[] = [];
-  // oxlint-disable-next-line typescript/no-explicit-any
-  readonly tools: AgentTool<any>[] = [];
   readonly commands = new Map<string, Command>();
-  readonly promptSections: PromptSection[] = [];
-  readonly toolRenderers = new Map<string, ToolRenderer>();
+  readonly toolViews = new Map<string, ToolView>();
   readonly settingsSections: SettingsSection[] = [];
   #handlers = new Map<RelayEventName, Handler[]>();
   #deps: HostDependencies;
@@ -75,10 +73,9 @@ export class PluginHost {
         handlers.push({ pluginId: plugin.id, run: handler as Handler["run"] });
         this.#handlers.set(event, handlers);
       },
-      registerTool: (tool) => void this.tools.push(tool),
+      registerExtension: (extension) => deps.registry.install(extension),
       registerCommand: (name, command) => void this.commands.set(name.replace(/^\//, ""), command),
-      registerPromptSection: (section) => void this.promptSections.push(section),
-      registerToolRenderer: (toolName, renderer) => void this.toolRenderers.set(toolName, renderer),
+      registerToolView: (toolName, view) => void this.toolViews.set(toolName, view),
       registerSettingsSection: (section) => void this.settingsSections.push(section),
       get session() {
         return deps.session();
@@ -106,13 +103,13 @@ export class PluginHost {
     }
   }
 
-  /** Forward an agent lifecycle event to subscribers. */
+  /** Forward an agent event to subscribers. */
   notify(event: AgentEvent): Promise<void> {
     return this.#run(event.type, event);
   }
 
-  sessionStart(reason: HookEventMap["session_start"]["reason"]): Promise<void> {
-    return this.#run("session_start", { reason });
+  conversationStart(reason: HookEventMap["conversation_start"]["reason"]): Promise<void> {
+    return this.#run("conversation_start", { reason });
   }
 
   async input(text: string): Promise<{ text: string; handled: boolean }> {
@@ -135,44 +132,5 @@ export class PluginHost {
       },
     );
     return context;
-  }
-
-  async context(messages: AgentMessage[]): Promise<AgentMessage[]> {
-    // Handlers share one event object, so each sees the previous handler's output.
-    const event = { messages };
-    await this.#run<HookResultMap["context"]>("context", event, (result) => {
-      if (result.messages) event.messages = result.messages;
-    });
-    return event.messages;
-  }
-
-  async toolCall(event: HookEventMap["tool_call"]): Promise<HookResultMap["tool_call"]> {
-    let decision: HookResultMap["tool_call"] = {};
-    await this.#run<HookResultMap["tool_call"]>("tool_call", event, (result) => {
-      if (!result.block) return;
-      decision = result;
-      return true;
-    });
-    return decision;
-  }
-
-  async toolResult(event: HookEventMap["tool_result"]): Promise<HookResultMap["tool_result"]> {
-    let patch: HookResultMap["tool_result"] = {};
-    await this.#run<HookResultMap["tool_result"]>("tool_result", event, (result) => {
-      patch = { ...patch, ...result };
-    });
-    return patch;
-  }
-
-  /** The base prompt followed by plugin sections in `order`. */
-  async systemPrompt(base: string): Promise<string> {
-    const sections = [...this.promptSections].sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
-    const parts = [base];
-    for (const section of sections) {
-      const content =
-        typeof section.content === "function" ? await section.content() : section.content;
-      if (content.trim()) parts.push(content.trim());
-    }
-    return parts.join("\n\n");
   }
 }

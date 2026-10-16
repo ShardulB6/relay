@@ -1,55 +1,85 @@
-import type { ImageContent } from "@earendil-works/pi-ai";
-import { Schema } from "effect";
+import type { JsonValue } from "@earendil-works/chord";
+import { Type, type ImageContent, type Static, type TSchema } from "@earendil-works/pi-ai";
+import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
 import type {
   ElementHandle,
   KeyInput,
   Page,
 } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 
-import { scriptTool, type ScriptApi } from "./script-tool.ts";
 import { resolveRefInPage, snapshotInPage } from "./snapshot.ts";
 import { tabInfo, type AttachedTabs } from "./tabs.ts";
 
-export interface ScriptContext {
-  tabs: AttachedTabs;
-  /** The tab the user was looking at when the script started. */
-  activeTabId: number | undefined;
-  /** Screenshots taken by the script, returned to the model as images. */
-  images: ImageContent[];
+/**
+ * A tool that only scripts call (`tools.<name>(args)` in code mode), so the model is never offered
+ * it directly. With `returns`, the script gets `run`'s value, which must match it; without, the
+ * text `run` returns, or `""`.
+ */
+function scriptTool<P extends TSchema>({
+  returns,
+  run,
+  ...tool
+}: {
+  name: string;
+  description: string;
+  parameters: P;
+  returns?: TSchema;
+  run: (args: Static<P>) => Promise<unknown>;
+}): ToolRegistration {
+  return defineTool({
+    ...tool,
+    callers: ["tools"],
+    ...(returns ? { structuredOutputSchema: returns } : {}),
+    async execute(args) {
+      const value = await run(args);
+      if (returns) return { structuredOutput: (value ?? null) as JsonValue };
+      return typeof value === "string" ? { output: [{ type: "text", text: value }] } : {};
+    },
+  }) as ToolRegistration;
 }
 
-const TabId = Schema.optionalKey(
-  Schema.Int.annotate({ description: "Tab from tools.tabs.*. Default: the active tab." }),
+const TabId = Type.Optional(
+  Type.Integer({ description: "Tab from tools.tabs_*. Default: the active tab." }),
 );
 const Target = {
-  ref: Schema.optionalKey(
-    Schema.String.annotate({ description: 'Ref from the latest snapshot, e.g. "e12".' }),
-  ),
-  selector: Schema.optionalKey(
-    Schema.String.annotate({ description: "CSS selector; waits up to 10s for a match." }),
+  ref: Type.Optional(Type.String({ description: 'Ref from the latest snapshot, e.g. "e12".' })),
+  selector: Type.Optional(
+    Type.String({ description: "CSS selector; waits up to 10s for a match." }),
   ),
   tabId: TabId,
 };
-const Navigation = Schema.optionalKey(
-  Schema.Boolean.annotate({ description: "Wait for the navigation this action triggers." }),
+const Navigation = Type.Optional(
+  Type.Boolean({ description: "Wait for the navigation this action triggers." }),
 );
-const Tab = Schema.Struct({
-  id: Schema.Int,
-  title: Schema.String,
-  url: Schema.String,
-  active: Schema.Boolean,
-  windowId: Schema.Int,
+/** An image block, which scripts show to the model with `image(block)`. */
+const Image = Type.Object({
+  type: Type.Literal("image"),
+  data: Type.String(),
+  mimeType: Type.String(),
+});
+const Tab = Type.Object({
+  id: Type.Integer(),
+  title: Type.String(),
+  url: Type.String(),
+  active: Type.Boolean(),
+  windowId: Type.Integer(),
 });
 
-async function page(context: ScriptContext, tabId = context.activeTabId): Promise<Page> {
-  if (tabId === undefined) {
-    throw new Error("There is no active tab. Open one with tools.tabs.open({ url }).");
+async function activeTabId(): Promise<number> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id === undefined) {
+    throw new Error("There is no active tab. Open one with tools.tabs_open({ url }).");
   }
+  return tab.id;
+}
+
+async function page(tabs: AttachedTabs, tabId?: number): Promise<Page> {
+  const id = tabId ?? (await activeTabId());
   try {
-    return await context.tabs.page(tabId);
+    return await tabs.page(id);
   } catch (error) {
     throw new Error(
-      `Tab ${tabId} cannot be controlled (${error instanceof Error ? error.message : String(error)}). Browser-internal pages such as chrome:// are protected; open a regular page with tools.tabs.open({ url }).`,
+      `Tab ${id} cannot be controlled (${error instanceof Error ? error.message : String(error)}). Browser-internal pages such as chrome:// are protected; open a regular page with tools.tabs_open({ url }).`,
     );
   }
 }
@@ -76,11 +106,11 @@ async function element(
 
 /** Run `action` on the targeted element, optionally waiting for the navigation it causes. */
 async function act<T>(
-  context: ScriptContext,
+  tabs: AttachedTabs,
   input: { ref?: string; selector?: string; tabId?: number; navigation?: boolean },
   action: (handle: ElementHandle<Element>, target: Page) => Promise<T>,
 ): Promise<T> {
-  const target = await page(context, input.tabId);
+  const target = await page(tabs, input.tabId);
   const handle = await element(target, input);
   try {
     if (!input.navigation) return await action(handle, target);
@@ -91,178 +121,194 @@ async function act<T>(
   }
 }
 
-export function browserApis(context: ScriptContext): ScriptApi[] {
-  const tabs: ScriptApi = {
-    name: "tabs",
-    description: "The user's browser tabs.",
-    tools: {
-      list: scriptTool({
-        description: "All open tabs.",
-        input: Schema.Struct({}),
-        output: Schema.Array(Tab),
-        execute: async () => (await chrome.tabs.query({})).map(tabInfo),
-      }),
-      current: scriptTool({
-        description: "The tab the user is looking at.",
-        input: Schema.Struct({}),
-        output: Schema.NullOr(Tab),
-        execute: async () => {
-          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-          return tab ? tabInfo(tab) : null;
-        },
-      }),
-      open: scriptTool({
-        description: "Open a new tab and wait for it to load. Pass its id as tabId to page tools.",
-        input: Schema.Struct({ url: Schema.String, active: Schema.optionalKey(Schema.Boolean) }),
-        output: Tab,
-        execute: async ({ url, active = true }) => {
-          const tab = await chrome.tabs.create({ url: "about:blank", active });
-          if (tab.id === undefined) throw new Error("Chrome did not return the new tab");
-          await (await page(context, tab.id)).goto(url);
-          return tabInfo(await chrome.tabs.get(tab.id));
-        },
-      }),
-      activate: scriptTool({
-        description: "Bring a tab to the front.",
-        input: Schema.Struct({ tabId: Schema.Int }),
-        execute: async ({ tabId }) => {
-          const tab = await chrome.tabs.update(tabId, { active: true });
-          if (tab) await chrome.windows.update(tab.windowId, { focused: true });
-        },
-      }),
-      close: scriptTool({
-        description: "Close a tab.",
-        input: Schema.Struct({ tabId: Schema.Int }),
-        execute: ({ tabId }) => chrome.tabs.remove(tabId),
-      }),
-    },
-  };
-
-  const pageApi: ScriptApi = {
+/** Namespaces of the browser tools, as the code mode prompt section groups them. */
+export const BROWSER_NAMESPACES = [
+  { name: "tabs", prefix: "tabs_", description: "The user's browser tabs." },
+  {
     name: "page",
+    prefix: "page_",
     description:
-      "Read and drive a tab. Every tool takes an optional tabId and defaults to the active tab. Elements are targeted by a ref from snapshot() or a CSS selector.",
-    tools: {
-      snapshot: scriptTool({
-        description:
-          "A compact text view of the page: headings, text, and interactive elements labelled with refs such as [e12]. Refs go stale after a navigation or a new snapshot.",
-        input: Schema.Struct({
-          within: Schema.optionalKey(
-            Schema.String.annotate({ description: "CSS selector that scopes the snapshot." }),
-          ),
-          interactiveOnly: Schema.optionalKey(Schema.Boolean),
-          maxChars: Schema.optionalKey(Schema.Int.annotate({ description: "Default 12000." })),
-          tabId: TabId,
-        }),
-        output: Schema.String,
-        execute: async ({ tabId, ...options }) =>
-          (await page(context, tabId)).evaluate(snapshotInPage, options),
-      }),
-      goto: scriptTool({
-        description: "Navigate and wait for the page to load.",
-        input: Schema.Struct({ url: Schema.String, tabId: TabId }),
-        output: Schema.Struct({ url: Schema.String, title: Schema.String }),
-        execute: async ({ url, tabId }) => {
-          const target = await page(context, tabId);
-          await target.goto(url);
-          return { url: target.url(), title: await target.title() };
-        },
-      }),
-      click: scriptTool({
-        description: "Click an element.",
-        input: Schema.Struct({ ...Target, navigation: Navigation }),
-        execute: (input) => act(context, input, (handle) => handle.click()),
-      }),
-      fill: scriptTool({
-        description: "Replace the value of a text field, select, or contenteditable element.",
-        input: Schema.Struct({ ...Target, text: Schema.String }),
-        execute: (input) => act(context, input, (handle) => handle.asLocator().fill(input.text)),
-      }),
-      type: scriptTool({
-        description: "Type text into an element, after its current value.",
-        input: Schema.Struct({ ...Target, text: Schema.String }),
-        execute: (input) => act(context, input, (handle) => handle.type(input.text)),
-      }),
-      press: scriptTool({
-        description:
-          'Press a key such as "Enter", "Tab" or "ArrowDown" on an element, or on the focused element when no target is given.',
-        input: Schema.Struct({ ...Target, key: Schema.String, navigation: Navigation }),
-        execute: async (input) => {
-          const key = input.key as KeyInput;
-          if (input.ref || input.selector) {
-            return act(context, input, (handle) => handle.press(key));
-          }
-          const target = await page(context, input.tabId);
-          if (!input.navigation) return target.keyboard.press(key);
-          await Promise.all([target.waitForNavigation(), target.keyboard.press(key)]);
-        },
-      }),
-      select: scriptTool({
-        description: "Choose options of a <select> by value. Returns the selected values.",
-        input: Schema.Struct({ ...Target, values: Schema.Array(Schema.String) }),
-        output: Schema.Array(Schema.String),
-        execute: (input) => act(context, input, (handle) => handle.select(...input.values)),
-      }),
-      hover: scriptTool({
-        description: "Move the mouse over an element.",
-        input: Schema.Struct(Target),
-        execute: (input) => act(context, input, (handle) => handle.hover()),
-      }),
-      evaluate: scriptTool({
-        description:
-          "Evaluate a JavaScript expression in the page and return its JSON value. Promises are awaited. Use an IIFE for statements: (() => { ... })().",
-        input: Schema.Struct({ expression: Schema.String, tabId: TabId }),
-        output: Schema.Json,
-        execute: async ({ expression, tabId }) =>
-          (await (await page(context, tabId)).evaluate(expression)) as Schema.Json,
-      }),
-      waitFor: scriptTool({
-        description:
-          "Wait until a selector matches a visible element, or for the next navigation. Default timeout 30000ms.",
-        input: Schema.Struct({
-          selector: Schema.optionalKey(Schema.String),
-          navigation: Schema.optionalKey(Schema.Boolean),
-          timeoutMs: Schema.optionalKey(Schema.Int),
-          tabId: TabId,
-        }),
-        execute: async ({ selector, navigation, timeoutMs, tabId }) => {
-          const target = await page(context, tabId);
-          if (selector) {
-            await (
-              await target.waitForSelector(selector, { visible: true, timeout: timeoutMs })
-            )?.dispose();
-          } else if (navigation) {
-            await target.waitForNavigation({ timeout: timeoutMs });
-          } else {
-            throw new Error("Pass a selector or navigation: true.");
-          }
-        },
-      }),
-      screenshot: scriptTool({
-        description:
-          "Capture the viewport, the full page, or one element. You receive the image with the result. Prefer snapshot() or evaluate() for reading text.",
-        input: Schema.Struct({ ...Target, fullPage: Schema.optionalKey(Schema.Boolean) }),
-        output: Schema.String,
-        execute: async ({ ref, selector, tabId, fullPage }) => {
-          const target = await page(context, tabId);
-          const options = { type: "jpeg", quality: 70, encoding: "base64" } as const;
-          let data: string;
-          if (ref || selector) {
-            const handle = await element(target, { ref, selector });
-            try {
-              data = await handle.screenshot(options);
-            } finally {
-              await handle.dispose();
-            }
-          } else {
-            data = await target.screenshot({ ...options, fullPage });
-          }
-          context.images.push({ type: "image", data, mimeType: "image/jpeg" });
-          return `[image ${context.images.length}]`;
-        },
-      }),
-    },
-  };
+      "Read and drive a tab. Every tool takes an optional tabId and defaults to the active tab. Elements are targeted by a ref from page_snapshot() or a CSS selector.",
+  },
+];
 
-  return [tabs, pageApi];
+/** The tools scripts use to inspect and control the user's tabs. */
+export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
+  return [
+    scriptTool({
+      name: "tabs_list",
+      description: "All open tabs.",
+      parameters: Type.Object({}),
+      returns: Type.Array(Tab),
+      run: async () => (await chrome.tabs.query({})).map(tabInfo),
+    }),
+    scriptTool({
+      name: "tabs_current",
+      description: "The tab the user is looking at.",
+      parameters: Type.Object({}),
+      returns: Type.Union([Tab, Type.Null()]),
+      run: async () => {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        return tab ? tabInfo(tab) : null;
+      },
+    }),
+    scriptTool({
+      name: "tabs_open",
+      description: "Open a new tab and wait for it to load. Pass its id as tabId to page tools.",
+      parameters: Type.Object({ url: Type.String(), active: Type.Optional(Type.Boolean()) }),
+      returns: Tab,
+      run: async ({ url, active = true }) => {
+        const tab = await chrome.tabs.create({ url: "about:blank", active });
+        if (tab.id === undefined) throw new Error("Chrome did not return the new tab");
+        await (await page(tabs, tab.id)).goto(url);
+        return tabInfo(await chrome.tabs.get(tab.id));
+      },
+    }),
+    scriptTool({
+      name: "tabs_activate",
+      description: "Bring a tab to the front.",
+      parameters: Type.Object({ tabId: Type.Integer() }),
+      run: async ({ tabId }) => {
+        const tab = await chrome.tabs.update(tabId, { active: true });
+        if (tab) await chrome.windows.update(tab.windowId, { focused: true });
+      },
+    }),
+    scriptTool({
+      name: "tabs_close",
+      description: "Close a tab.",
+      parameters: Type.Object({ tabId: Type.Integer() }),
+      run: ({ tabId }) => chrome.tabs.remove(tabId),
+    }),
+
+    scriptTool({
+      name: "page_snapshot",
+      description:
+        "A compact text view of the page: headings, text, and interactive elements labelled with refs such as [e12]. Refs go stale after a navigation or a new snapshot.",
+      parameters: Type.Object({
+        within: Type.Optional(
+          Type.String({ description: "CSS selector that scopes the snapshot." }),
+        ),
+        interactiveOnly: Type.Optional(Type.Boolean()),
+        maxChars: Type.Optional(Type.Integer({ description: "Default 12000." })),
+        tabId: TabId,
+      }),
+      run: async ({ tabId, ...options }) =>
+        (await page(tabs, tabId)).evaluate(snapshotInPage, options),
+    }),
+    scriptTool({
+      name: "page_goto",
+      description: "Navigate and wait for the page to load.",
+      parameters: Type.Object({ url: Type.String(), tabId: TabId }),
+      returns: Type.Object({ url: Type.String(), title: Type.String() }),
+      run: async ({ url, tabId }) => {
+        const target = await page(tabs, tabId);
+        await target.goto(url);
+        return { url: target.url(), title: await target.title() };
+      },
+    }),
+    scriptTool({
+      name: "page_click",
+      description: "Click an element.",
+      parameters: Type.Object({ ...Target, navigation: Navigation }),
+      run: (input) => act(tabs, input, (handle) => handle.click()),
+    }),
+    scriptTool({
+      name: "page_fill",
+      description: "Replace the value of a text field, select, or contenteditable element.",
+      parameters: Type.Object({ ...Target, text: Type.String() }),
+      run: (input) => act(tabs, input, (handle) => handle.asLocator().fill(input.text)),
+    }),
+    scriptTool({
+      name: "page_type",
+      description: "Type text into an element, after its current value.",
+      parameters: Type.Object({ ...Target, text: Type.String() }),
+      run: (input) => act(tabs, input, (handle) => handle.type(input.text)),
+    }),
+    scriptTool({
+      name: "page_press",
+      description:
+        'Press a key such as "Enter", "Tab" or "ArrowDown" on an element, or on the focused element when no target is given.',
+      parameters: Type.Object({ ...Target, key: Type.String(), navigation: Navigation }),
+      run: async (input) => {
+        const key = input.key as KeyInput;
+        if (input.ref || input.selector) return act(tabs, input, (handle) => handle.press(key));
+        const target = await page(tabs, input.tabId);
+        if (!input.navigation) return target.keyboard.press(key);
+        await Promise.all([target.waitForNavigation(), target.keyboard.press(key)]);
+      },
+    }),
+    scriptTool({
+      name: "page_select",
+      description: "Choose options of a <select> by value. Returns the selected values.",
+      parameters: Type.Object({ ...Target, values: Type.Array(Type.String()) }),
+      returns: Type.Array(Type.String()),
+      run: (input) => act(tabs, input, (handle) => handle.select(...input.values)),
+    }),
+    scriptTool({
+      name: "page_hover",
+      description: "Move the mouse over an element.",
+      parameters: Type.Object(Target),
+      run: (input) => act(tabs, input, (handle) => handle.hover()),
+    }),
+    scriptTool({
+      name: "page_evaluate",
+      description:
+        "Evaluate a JavaScript expression in the page and return its JSON value. Promises are awaited. Use an IIFE for statements: (() => { ... })().",
+      parameters: Type.Object({ expression: Type.String(), tabId: TabId }),
+      returns: Type.Unknown(),
+      run: async ({ expression, tabId }) => (await page(tabs, tabId)).evaluate(expression),
+    }),
+    scriptTool({
+      name: "page_wait_for",
+      description:
+        "Wait until a selector matches a visible element, or for the next navigation. Default timeout 30000ms.",
+      parameters: Type.Object({
+        selector: Type.Optional(Type.String()),
+        navigation: Type.Optional(Type.Boolean()),
+        timeoutMs: Type.Optional(Type.Integer()),
+        tabId: TabId,
+      }),
+      run: async ({ selector, navigation, timeoutMs, tabId }) => {
+        const target = await page(tabs, tabId);
+        if (selector) {
+          await (
+            await target.waitForSelector(selector, { visible: true, timeout: timeoutMs })
+          )?.dispose();
+        } else if (navigation) {
+          await target.waitForNavigation({ timeout: timeoutMs });
+        } else {
+          throw new Error("Pass a selector or navigation: true.");
+        }
+      },
+    }),
+    scriptTool({
+      name: "page_screenshot",
+      description:
+        "Capture the viewport, the full page, or one element, as an image block. Show it to yourself with image(block). Prefer page_snapshot() or page_evaluate() for reading text.",
+      parameters: Type.Object({ ...Target, fullPage: Type.Optional(Type.Boolean()) }),
+      returns: Image,
+      run: async ({ ref, selector, tabId, fullPage }): Promise<ImageContent> => {
+        const target = await page(tabs, tabId);
+        const options = { type: "jpeg", quality: 70, encoding: "base64" } as const;
+        let data: string;
+        if (ref || selector) {
+          const handle = await element(target, { ref, selector });
+          try {
+            data = await handle.screenshot(options);
+          } finally {
+            await handle.dispose();
+          }
+        } else {
+          data = await target.screenshot({ ...options, fullPage });
+        }
+        return { type: "image", data, mimeType: "image/jpeg" };
+      },
+    }),
+    scriptTool({
+      name: "sleep",
+      description: "Wait for some milliseconds, e.g. for a page to settle.",
+      parameters: Type.Object({ ms: Type.Integer({ minimum: 0, maximum: 60_000 }) }),
+      run: ({ ms }) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    }),
+  ];
 }

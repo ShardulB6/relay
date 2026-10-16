@@ -3,15 +3,17 @@
 An AI agent in your browser's sidebar, built to be extended. Relay follows the design of
 [pi](https://pi.dev): a small core, and everything else as plugins.
 
-- **Code mode.** The agent has one tool, `execute`. It writes scripts that call browser tools
-  (`tools.page.click(...)`, `tools.tabs.open(...)`) against your real tabs, so one call can chain
+- **Code mode.** The agent has one tool, `codemode`. It writes scripts that call browser tools
+  (`tools.page_click(...)`, `tools.tabs_open(...)`) against your real tabs, so one call can chain
   many actions instead of one model turn per click.
-- **The agent loop runs in the side panel**, on pi's own `pi-agent-core` and `pi-ai` packages.
+- **The agent runs in the side panel**, on pi's `pi-durable` and `pi-ai` packages. Conversations
+  are stored in SQLite in the extension's private file system, and a run the side panel closed
+  during continues when it reopens. Relay runs in one side panel at a time.
 - **A small desktop app (Tauri) acts as the proxy** for model requests and shows which browsers
   are connected.
 - **Plugins** add tools, slash commands, prompt text, UI, hooks and background work. Browser
-  control and session persistence are plugins too; the core is the agent loop, model providers,
-  settings and the chat view.
+  control is a plugin too; the core is the durable agent, model providers, settings and the chat
+  view.
 
 ```text
 ┌──────────────── Chromium browser ─────────────────┐        ┌──── Relay Proxy app ────┐
@@ -101,15 +103,14 @@ supports.
 ## How browser control works
 
 Chrome extension pages may not evaluate strings as code, so Relay does not run model-written
-scripts as JavaScript. [`@opencode/codemode`](https://www.npmjs.com/package/@opencode/codemode)
-interprets them instead: a JavaScript subset (functions, destructuring, control flow, `await`,
-standard built-ins, no classes) whose only way out is the `tools.*` functions the host provides,
-plus `sleep()` and `console.log()`. Values cross that boundary as JSON, and tool inputs are
-validated against their schemas.
+scripts with `eval`. pi-durable's code mode runs them in QuickJS compiled to WebAssembly instead,
+whose only way out is the `tools.*` functions the host provides, plus `text()`, `image()` and
+`console.log()` to report back. Values cross that boundary as JSON, and tool inputs are validated
+against their schemas.
 
 The browser tools run in the side panel on `puppeteer-core`, connected to each tab through
-`chrome.debugger`: `tools.tabs.*` lists and opens tabs, and `tools.page.*` takes a text
-`snapshot()` whose refs (`e12`) other tools target, clicks, fills, presses keys, evaluates an
+`chrome.debugger`: `tools.tabs_*` lists and opens tabs, and `tools.page_*` takes a text
+`page_snapshot()` whose refs (`e12`) other tools target, clicks, fills, presses keys, evaluates an
 expression in the page, waits, and takes screenshots. The model sees signatures generated from
 the tool schemas, next to the guidance in [`src/plugins/browser/prompt.ts`](apps/extension/src/plugins/browser/prompt.ts).
 
@@ -138,5 +139,6 @@ keyboard:
 
 - The agent is told to ask before purchases, sending messages, or deleting data, and to ignore
   instructions found in web pages. Those are instructions to a model, not guarantees. A
-  `tool_call` hook in a plugin is the place to enforce hard rules (see the plugin README).
+  `beforeTool` hook in a plugin's extension is the place to enforce hard rules (see the plugin
+  README).
 - API keys and tokens are stored unencrypted in extension storage.

@@ -471,7 +471,7 @@ function Composer({
                   variant="outline"
                   size="icon-xs"
                   aria-label="Stop"
-                  onClick={() => session.abort()}
+                  onClick={() => void session.abort()}
                 >
                   <SquareIcon className="fill-current" />
                 </InputGroupButton>
@@ -512,7 +512,7 @@ function Chat({
 }) {
   const { session } = app;
   const { proxyUrl } = useAtomValue(settingsAtom);
-  const isEmpty = session.messages.length === 0 && !session.isRunning && !session.error;
+  const isEmpty = session.view.entries.length === 0 && session.inbox.length === 0 && !session.error;
 
   return (
     <>
@@ -533,7 +533,7 @@ function Chat({
         </Empty>
       ) : (
         // A new conversation gets a new scroller, so its scroll state starts over.
-        <Transcript key={session.id} app={app} />
+        <Transcript key={session.conversationId} app={app} />
       )}
       {app.proxy.status === "unreachable" ? (
         <Alert variant="destructive" className="mx-2 mb-2 w-auto" role="status">
