@@ -45,6 +45,8 @@ export interface BackgroundPlugin {
 export interface BackgroundAPI {
   /** Whether the user has the plugin enabled in settings. */
   enabled(): Promise<boolean>;
+  /** Call `callback` when the user turns the plugin on or off. */
+  onEnabledChange(callback: (enabled: boolean) => void): void;
   /** The plugin's storage, shared with its side-panel half. */
   readonly storage: KeyValueStore;
 }

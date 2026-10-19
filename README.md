@@ -13,8 +13,8 @@ An AI agent in your browser's sidebar, built to be extended. Relay follows the d
   requests, and shows which browsers are connected. The supported providers do not need it.
 - **Plugins** add tools, system prompt text, a settings page, and handlers for when a message is
   sent and when the agent finishes, plus background work in the service worker. Browser control
-  is a plugin too; the core is the durable agent with its code mode, model providers, settings and
-  the chat view.
+  and userscripts are plugins too; the core is the durable agent with its code mode, model
+  providers, settings and the chat view.
 
 ```text
 ┌──────────────── Chromium browser ─────────────────┐        ┌──── Relay Proxy app ────┐
@@ -121,6 +121,19 @@ A script can do only what those tools allow, so it cannot read your stored crede
 the agent works, Chrome shows its "started debugging this browser" banner; Relay detaches when
 the agent is idle.
 
+## Userscripts
+
+Ask Relay to change a site for good ("always hide the sidebar on example.com") and the
+userscripts plugin saves a script that Chrome runs on every matching page load, Tampermonkey-style,
+even with the side panel closed. Scripts run in Chrome's isolated `USER_SCRIPT` world, not with
+Relay's own access, and only on HTTP(S) sites.
+
+In settings, the settings button next to the Userscripts plugin opens a page listing every saved
+script, where it runs and whether it is running, and lets you edit, disable or delete it. A script runs only once you allow its site there; Relay asks
+for no site access at install. Chrome also requires **Allow User Scripts** to be on in Relay's
+details on `chrome://extensions`. Until both are done the agent can still save scripts, and tells
+you they are not running yet.
+
 ## The proxy
 
 Off by default. Some provider APIs reject requests that carry a browser `Origin`, or do not answer
@@ -143,3 +156,5 @@ keyboard:
   instructions found in web pages. Those are instructions to a model, not guarantees; a hard
   rule belongs in the tool itself, which can throw instead of acting.
 - API keys and tokens are stored unencrypted in extension storage.
+- Saved userscripts run on every matching page load until disabled, with the same access to the
+  page as the page's own scripts.
