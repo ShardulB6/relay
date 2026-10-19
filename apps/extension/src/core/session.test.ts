@@ -281,6 +281,51 @@ describe("AgentSession", () => {
 });
 
 describe("PluginHost", () => {
+  test("a plugin whose tools or prompt cannot be installed fails alone", async () => {
+    const { host, registry } = await setup();
+    const tool = (name: string) => ({ ...echoTool, name });
+    await host.load(
+      [
+        definePlugin({
+          id: "twice",
+          name: "Twice",
+          setup(relay) {
+            relay.registerTool(tool("same"));
+            relay.registerTool(tool("same"));
+          },
+        }),
+        definePlugin({
+          id: "camelCase",
+          name: "Camel case",
+          setup: (relay) => relay.registerPromptSection("Guidance."),
+        }),
+        definePlugin({
+          id: "twice",
+          name: "Same id",
+          setup: (relay) => relay.registerTool(tool("other")),
+        }),
+        definePlugin({
+          id: "after",
+          name: "After",
+          setup: (relay) => relay.registerTool(tool("after")),
+        }),
+      ],
+      [],
+    );
+    expect(host.plugins.map(({ plugin, error }) => [plugin.id, error])).toEqual([
+      ["twice", "Extension twice has two tools named same"],
+      ["camelCase", expect.stringContaining('Invalid plugin id "camelCase"')],
+      ["twice", 'Another plugin already has the id "twice".'],
+      ["after", undefined],
+    ]);
+    expect(
+      registry
+        .snapshot()
+        .tools()
+        .map((registered) => registered.tool.name),
+    ).toEqual(["after"]);
+  });
+
   test("skips disabled plugins and keeps nothing from a plugin whose setup throws", async () => {
     const { host, registry } = await setup();
     const tool = (name: string) => ({ ...echoTool, name });

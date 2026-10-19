@@ -30,6 +30,10 @@ export default definePlugin({
 });
 ```
 
+A plugin's `id` is lowercase letters, digits, `-` and `_`, starting with a letter, and unique.
+A plugin that breaks this, throws in `setup`, or registers two tools with the same name is
+reported in settings and installs nothing; the other plugins still load.
+
 Browser control is a plugin too, written against this same API; it lives in
 `src/plugins/browser/`. The core is the agent with its code mode, model providers, settings and
 the chat view.

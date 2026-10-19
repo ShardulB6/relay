@@ -17,6 +17,9 @@ import type {
 import { chromeStore } from "./storage.ts";
 import { toPiTool } from "./tools.ts";
 
+/** Plugin ids name the plugin's pi extension and prompt sections, so they follow pi's key rules. */
+const PLUGIN_ID = /^[a-z][a-z0-9_-]*$/;
+
 export interface HostDependencies {
   /** Where plugins' tools and prompt sections are installed. */
   registry: Registry;
@@ -57,7 +60,7 @@ export class PluginHost {
     }
   }
 
-  /** Run a plugin's setup; what it registered takes effect only if setup succeeds. */
+  /** Run a plugin's setup; what it registered takes effect only if all of it can be installed. */
   async #setup(loaded: LoadedPlugin) {
     const { plugin } = loaded;
     const tools: Tool[] = [];
@@ -77,21 +80,31 @@ export class PluginHost {
       fetch: this.#deps.fetch,
     };
     try {
+      if (!PLUGIN_ID.test(plugin.id)) {
+        throw new Error(
+          `Invalid plugin id "${plugin.id}": use lowercase letters, digits, "-" and "_", starting with a letter.`,
+        );
+      }
+      // Installing an extension under a taken name would replace the other plugin's.
+      if (this.plugins.some((other) => other !== loaded && other.plugin.id === plugin.id)) {
+        throw new Error(`Another plugin already has the id "${plugin.id}".`);
+      }
       await plugin.setup(api);
+      // Installation is all or nothing, and throws on, e.g., two tools with the same name.
+      this.#deps.registry.install(
+        defineExtension({
+          name: plugin.id,
+          tools: tools.map(toPiTool),
+          sections: prompts.map((text, index) =>
+            section(`${plugin.id}-${index}`, () => text, { tag: false }),
+          ),
+        }),
+      );
     } catch (error) {
       loaded.error = error instanceof Error ? error.message : String(error);
       console.error(`[relay] plugin "${plugin.id}" failed to load`, error);
       return;
     }
-    this.#deps.registry.install(
-      defineExtension({
-        name: plugin.id,
-        tools: tools.map(toPiTool),
-        sections: prompts.map((text, index) =>
-          section(`${plugin.id}-${index}`, () => text, { tag: false }),
-        ),
-      }),
-    );
     if (settings) loaded.settings = settings;
     for (const [event, handler] of handlers) {
       this.#handlers.set(event, [...(this.#handlers.get(event) ?? []), handler]);

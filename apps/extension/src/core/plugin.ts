@@ -10,7 +10,10 @@ type MaybePromise<T> = T | Promise<T>;
  * code mode), model providers, settings and the chat view; browser control is a plugin too.
  */
 export interface RelayPlugin {
-  /** Stable unique id, e.g. "browser". Also namespaces the plugin's storage. */
+  /**
+   * Stable unique id, e.g. "browser": lowercase letters, digits, "-" and "_", starting with a
+   * letter. Also namespaces the plugin's storage.
+   */
   id: string;
   name: string;
   description?: string;
