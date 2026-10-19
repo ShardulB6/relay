@@ -11,9 +11,10 @@ An AI agent in your browser's sidebar, built to be extended. Relay follows the d
   during continues when it reopens. Relay runs in one side panel at a time.
 - **An optional desktop app (Tauri) can proxy model requests** for providers that block browser
   requests, and shows which browsers are connected. The supported providers do not need it.
-- **Plugins** add tools, system prompt text, and handlers for when a message is sent and when the
-  agent finishes, plus background work in the service worker. Browser control is a plugin too; the
-  core is the durable agent with its code mode, model providers, settings and the chat view.
+- **Plugins** add tools, system prompt text, a settings page, and handlers for when a message is
+  sent and when the agent finishes, plus background work in the service worker. Browser control
+  is a plugin too; the core is the durable agent with its code mode, model providers, settings and
+  the chat view.
 
 ```text
 ┌──────────────── Chromium browser ─────────────────┐        ┌──── Relay Proxy app ────┐

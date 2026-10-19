@@ -11,6 +11,7 @@ import type {
   RelayEventName,
   RelayEvents,
   RelayPlugin,
+  SettingsPage,
   Tool,
 } from "./plugin.ts";
 import { chromeStore } from "./storage.ts";
@@ -29,6 +30,7 @@ export interface LoadedPlugin {
   enabled: boolean;
   /** Set when `setup` threw. */
   error?: string;
+  settings?: SettingsPage;
 }
 
 interface Handler {
@@ -60,10 +62,15 @@ export class PluginHost {
     const { plugin } = loaded;
     const tools: Tool[] = [];
     const prompts: string[] = [];
+    let settings: SettingsPage | undefined;
     const handlers: [RelayEventName, Handler][] = [];
     const api: RelayAPI = {
       registerTool: (tool) => void tools.push(tool as unknown as Tool),
       registerPromptSection: (text) => void prompts.push(text),
+      registerSettingsPage: (render) => {
+        if (settings) throw new Error("A plugin has at most one settings page.");
+        settings = render;
+      },
       on: <E extends RelayEventName>(event: E, handler: RelayEventHandler<E>) =>
         void handlers.push([event, { pluginId: plugin.id, run: handler as Handler["run"] }]),
       storage: chromeStore(`plugin:${plugin.id}`),
@@ -85,6 +92,7 @@ export class PluginHost {
         ),
       }),
     );
+    if (settings) loaded.settings = settings;
     for (const [event, handler] of handlers) {
       this.#handlers.set(event, [...(this.#handlers.get(event) ?? []), handler]);
     }

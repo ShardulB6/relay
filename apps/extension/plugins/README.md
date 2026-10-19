@@ -36,13 +36,14 @@ the chat view.
 
 ## What a plugin can do
 
-| Call                                | Purpose                                                                 |
-| ----------------------------------- | ----------------------------------------------------------------------- |
-| `relay.registerTool(tool)`          | Give the agent a tool.                                                  |
-| `relay.registerPromptSection(text)` | Add guidance to the system prompt, after the core's.                    |
-| `relay.on(event, handler)`          | Handle `before_agent_start` or `run_end` (below).                       |
-| `relay.storage`                     | Storage private to the plugin: `get`, `set`, `delete`, `keys`, `watch`. |
-| `relay.fetch`                       | `fetch` that goes through the Relay Proxy app when the proxy is on.     |
+| Call                                 | Purpose                                                                 |
+| ------------------------------------ | ----------------------------------------------------------------------- |
+| `relay.registerTool(tool)`           | Give the agent a tool.                                                  |
+| `relay.registerPromptSection(text)`  | Add guidance to the system prompt, after the core's.                    |
+| `relay.registerSettingsPage(render)` | Give the plugin a settings page (below).                                |
+| `relay.on(event, handler)`           | Handle `before_agent_start` or `run_end` (below).                       |
+| `relay.storage`                      | Storage private to the plugin: `get`, `set`, `delete`, `keys`, `watch`. |
+| `relay.fetch`                        | `fetch` that goes through the Relay Proxy app when the proxy is on.     |
 
 ## Tools
 
@@ -59,6 +60,18 @@ error's message.
 The model mostly works by writing scripts for the core's `codemode` tool, which call tools as
 `await tools.<name>(args)`. A tool that is only useful in combination with others, like the
 browser's `page_click`, should be `callers: ["scripts"]`, so one script can chain many calls.
+
+## Settings
+
+A plugin that keeps something for the user, like saved scripts, should let them see and manage
+it. `registerSettingsPage(render)` gives the plugin a settings page, opened from a settings button
+next to its toggle in the plugin list; a plugin without one has no button. `render` returns React
+and is rendered as a component, so it can use hooks. Relay's UI components are in
+`@/components/ui/*`. A page that throws shows an error in its place.
+
+```tsx
+relay.registerSettingsPage(() => <p className="text-sm">Forecasts come from wttr.in.</p>);
+```
 
 ## Events
 

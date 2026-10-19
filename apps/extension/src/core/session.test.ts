@@ -281,7 +281,7 @@ describe("AgentSession", () => {
 });
 
 describe("PluginHost", () => {
-  test("skips disabled plugins and installs nothing from a plugin whose setup throws", async () => {
+  test("skips disabled plugins and keeps nothing from a plugin whose setup throws", async () => {
     const { host, registry } = await setup();
     const tool = (name: string) => ({ ...echoTool, name });
     await host.load(
@@ -292,13 +292,17 @@ describe("PluginHost", () => {
           name: "Broken",
           setup(relay) {
             relay.registerTool(tool("broken"));
+            relay.registerSettingsPage(() => null);
             throw new Error("bad setup");
           },
         }),
         definePlugin({
           id: "good",
           name: "Good",
-          setup: (relay) => relay.registerTool(tool("good")),
+          setup(relay) {
+            relay.registerTool(tool("good"));
+            relay.registerSettingsPage(() => null);
+          },
         }),
       ],
       ["off"],
@@ -310,10 +314,17 @@ describe("PluginHost", () => {
         .tools()
         .map((registered) => registered.tool.name),
     ).toEqual(["good"]);
-    expect(host.plugins.map(({ plugin, enabled, error }) => [plugin.id, enabled, error])).toEqual([
-      ["off", false, undefined],
-      ["broken", true, "bad setup"],
-      ["good", true, undefined],
+    expect(
+      host.plugins.map(({ plugin, enabled, error, settings }) => [
+        plugin.id,
+        enabled,
+        error,
+        settings !== undefined,
+      ]),
+    ).toEqual([
+      ["off", false, undefined, false],
+      ["broken", true, "bad setup", false],
+      ["good", true, undefined, true],
     ]);
   });
 });

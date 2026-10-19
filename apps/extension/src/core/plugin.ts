@@ -1,4 +1,5 @@
 import type { Static, TSchema } from "@earendil-works/pi-ai";
+import type { ReactNode } from "react";
 
 import type { KeyValueStore } from "./storage.ts";
 
@@ -75,6 +76,12 @@ export function defineTool<P extends TSchema>(tool: Tool<P>): Tool<P> {
   return tool;
 }
 
+/**
+ * A plugin's settings page, opened from its entry in the settings view. Rendered as a React
+ * component, so it may use hooks.
+ */
+export type SettingsPage = () => ReactNode;
+
 /** Events a plugin can handle, with what its handler may return. */
 export interface RelayEvents {
   /** A message is about to be sent. Return `{ context }` to tell the model something with it. */
@@ -94,6 +101,11 @@ export interface RelayAPI {
   registerTool<P extends TSchema>(tool: Tool<P>): void;
   /** Add guidance to the system prompt, after the core's own. */
   registerPromptSection(text: string): void;
+  /**
+   * Give the plugin a settings page, for letting the user see and manage what it keeps. A
+   * plugin has at most one.
+   */
+  registerSettingsPage(render: SettingsPage): void;
   /** Handle an event. */
   on<E extends RelayEventName>(event: E, handler: RelayEventHandler<E>): void;
   /** Persistent storage private to this plugin. */

@@ -1,7 +1,8 @@
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { AuthCheck, AuthEvent, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
 import { useAtomValue, useSetAtom } from "jotai";
-import type { ReactNode, SubmitEvent } from "react";
+import { ChevronLeftIcon, SettingsIcon } from "lucide-react";
+import { Component, useState, type ReactNode, type SubmitEvent } from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -43,6 +44,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 
 import type { RelayApp } from "../core/app.ts";
+import type { RelayPlugin, SettingsPage } from "../core/plugin.ts";
 import type { ProxyStatus } from "../core/proxy.ts";
 import { settingsAtom, updateSettingsAtom } from "../core/settings.ts";
 
@@ -214,6 +216,66 @@ export function LoginDialog({ dialog }: { dialog: LoginDialogState | undefined }
   );
 }
 
+/** Keeps a plugin's settings page from taking the side panel down with it. */
+class PageBoundary extends Component<{ pluginId: string; children: ReactNode }> {
+  state: { error?: string } = {};
+
+  static getDerivedStateFromError(error: unknown) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+
+  componentDidCatch(error: unknown) {
+    console.error(`[relay] settings of plugin "${this.props.pluginId}" failed`, error);
+  }
+
+  render() {
+    if (this.state.error === undefined) return this.props.children;
+    return (
+      <Alert variant="destructive">
+        <AlertDescription>This page failed to show: {this.state.error}</AlertDescription>
+      </Alert>
+    );
+  }
+}
+
+function PluginPageContent({ render }: { render: SettingsPage }) {
+  return render();
+}
+
+/** A plugin's settings page, in place of the settings view. */
+function PluginSettingsView({
+  plugin,
+  render,
+  back,
+  close,
+}: {
+  plugin: RelayPlugin;
+  render: SettingsPage;
+  back: () => void;
+  close: () => void;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <header className="flex items-center justify-between gap-2 border-b p-2">
+        <div className="flex min-w-0 items-center gap-1">
+          <Button variant="ghost" size="icon-sm" aria-label="Back to settings" onClick={back}>
+            <ChevronLeftIcon />
+          </Button>
+          <h1 className="truncate font-heading text-base font-medium">{plugin.name}</h1>
+        </div>
+        <Button variant="outline" size="sm" onClick={close}>
+          Done
+        </Button>
+      </header>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
+        <PageBoundary pluginId={plugin.id}>
+          <PluginPageContent render={render} />
+        </PageBoundary>
+      </div>
+    </div>
+  );
+}
+
 export function SettingsView({
   app,
   auth,
@@ -226,6 +288,7 @@ export function SettingsView({
   const { proxy, models, host } = app;
   const value = useAtomValue(settingsAtom);
   const updateSettings = useSetAtom(updateSettingsAtom);
+  const [pluginPage, setPluginPage] = useState<string>();
 
   const togglePlugin = (id: string, enabled: boolean) => {
     const disabled = new Set(value.disabledPlugins);
@@ -233,6 +296,18 @@ export function SettingsView({
     else disabled.add(id);
     void updateSettings({ disabledPlugins: [...disabled] });
   };
+
+  const open = host.plugins.find(({ plugin }) => plugin.id === pluginPage);
+  if (open?.settings) {
+    return (
+      <PluginSettingsView
+        plugin={open.plugin}
+        render={open.settings}
+        back={() => setPluginPage(undefined)}
+        close={actions.close}
+      />
+    );
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -364,7 +439,7 @@ export function SettingsView({
         <FieldSet>
           <FieldLegend>Plugins</FieldLegend>
           <FieldGroup>
-            {host.plugins.map(({ plugin, error }) => (
+            {host.plugins.map(({ plugin, error, settings }) => (
               <Field key={plugin.id} orientation="horizontal">
                 <FieldContent>
                   <FieldLabel htmlFor={`plugin-${plugin.id}`}>{plugin.name}</FieldLabel>
@@ -377,11 +452,23 @@ export function SettingsView({
                     </FieldDescription>
                   ) : null}
                 </FieldContent>
-                <Switch
-                  id={`plugin-${plugin.id}`}
-                  checked={!value.disabledPlugins.includes(plugin.id)}
-                  onCheckedChange={(enabled) => togglePlugin(plugin.id, enabled)}
-                />
+                <div className="flex items-center gap-1">
+                  {settings ? (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`${plugin.name} settings`}
+                      onClick={() => setPluginPage(plugin.id)}
+                    >
+                      <SettingsIcon />
+                    </Button>
+                  ) : null}
+                  <Switch
+                    id={`plugin-${plugin.id}`}
+                    checked={!value.disabledPlugins.includes(plugin.id)}
+                    onCheckedChange={(enabled) => togglePlugin(plugin.id, enabled)}
+                  />
+                </div>
               </Field>
             ))}
             <Field orientation="horizontal">

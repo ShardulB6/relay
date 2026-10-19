@@ -9,6 +9,7 @@ export type {
   RelayEventName,
   RelayEvents,
   RelayPlugin,
+  SettingsPage,
   Tool,
 } from "./core/plugin.ts";
 export type { KeyValueStore } from "./core/storage.ts";
