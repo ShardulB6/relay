@@ -30,9 +30,10 @@ export default definePlugin({
 });
 ```
 
-A plugin's `id` is lowercase letters, digits, `-` and `_`, starting with a letter, and unique.
-A plugin that breaks this, throws in `setup`, or registers two tools with the same name is
-reported in settings and installs nothing; the other plugins still load.
+A plugin's `id` is lowercase letters, digits, `-` and `_`, starting with a letter, and unique;
+`relay` and `codemode` are taken by the core. Tool names are unique across all plugins and the
+core. A plugin that breaks these rules or throws in `setup` is reported in settings and installs
+nothing; the other plugins still load.
 
 Browser control and userscripts are plugins too, written against this same API; they live in
 `src/plugins/`. The core is the agent with its code mode, model providers, settings and

@@ -85,15 +85,17 @@ export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
   const ui = new UiBridge();
   const registry = createRegistry();
   registry.install(coreExtension);
+  const codemode = codemodeExtension();
 
   const host = new PluginHost({
     registry,
+    reserved: [codemode],
     fetch: proxy.fetch,
     notify: (message) => ui.notify(message, "error"),
   });
   await host.load(plugins, store.get(settingsAtom).disabledPlugins);
   // After the plugins, so their guidance precedes code mode's list of the tools scripts can call.
-  registry.install(codemodeExtension());
+  registry.install(codemode);
   proxy.start();
 
   const harness = await Harness.open(
