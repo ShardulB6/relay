@@ -1,0 +1,70 @@
+name: Release
+
+# Builds the extension for a version tag and publishes it as a GitHub release.
+# Tags pushed by "Create release" use GITHUB_TOKEN, which does not trigger `push` events,
+# so that workflow calls this one directly instead.
+on:
+  push:
+    tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: Version tag to release, for example v0.2.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    name: Build and publish extension
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out tag
+        uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Check tag matches extension version
+        run: |
+          version=$(node -p "require('./apps/extension/package.json').version")
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match apps/extension/package.json version $version"
+            exit 1
+          fi
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build extension
+        run: pnpm --filter @relay/extension build
+
+      - name: Package extension
+        run: |
+          cd apps/extension/dist
+          zip -qr "$GITHUB_WORKSPACE/relay-extension-$TAG.zip" .
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$TAG" "relay-extension-$TAG.zip"
+          --repo "$GITHUB_REPOSITORY" --title "Relay $TAG" --generate-notes --verify-tag
