@@ -1,5 +1,5 @@
-import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { CodemodeToolDetails } from "@earendil-works/pi-durable/codemode";
 import { useState } from "react";
 
 import { ToolOutput } from "@/components/tool-output";
@@ -13,15 +13,9 @@ import {
 } from "@/components/ui/attachment";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
-import type { ToolRenderContext, ToolRenderer } from "../../core/plugin.ts";
+import type { ToolRenderContext, ToolView } from "../../core/plugin.ts";
 
-function outputText(result: AgentToolResult<unknown> | undefined): string {
-  return (result?.content ?? [])
-    .flatMap((block) => (block.type === "text" ? [block.text] : []))
-    .join("\n");
-}
-
-/** A screenshot the script returned: a thumbnail that opens the full image. */
+/** A screenshot the script showed: a thumbnail that opens the full image. */
 function Screenshot({ image, title }: { image: ImageContent; title: string }) {
   const [open, setOpen] = useState(false);
   const src = `data:${image.mimeType};base64,${image.data}`;
@@ -41,20 +35,42 @@ function Screenshot({ image, title }: { image: ImageContent; title: string }) {
           <DialogHeader>
             <DialogTitle>{title}</DialogTitle>
           </DialogHeader>
-          <img src={src} alt="Screenshot returned by the script" className="rounded-md border" />
+          <img src={src} alt="Screenshot shown by the script" className="rounded-md border" />
         </DialogContent>
       </Dialog>
     </>
   );
 }
 
-function ExecuteCall({ args, result }: ToolRenderContext) {
-  const { code = "" } = (args ?? {}) as { code?: string };
-  const output = outputText(result);
-  const images = (result?.content ?? []).filter((block) => block.type === "image");
+const STATUS_MARK = { running: "…", ok: "✓", error: "✗", cancelled: "–" } as const;
+
+/** The browser calls the script made: live while it runs, from its details once it is done. */
+function calls({ result, nested }: ToolRenderContext): string {
+  const done = (result?.details as CodemodeToolDetails | undefined)?.calls;
+  const lines = done
+    ? done.map(
+        (call) =>
+          `${STATUS_MARK[call.status]} ${call.name}(${call.args})${call.error ? ` ${call.error}` : ""}`,
+      )
+    : nested.map((call) => {
+        const status = call.status !== "done" ? "running" : call.summary?.isError ? "error" : "ok";
+        return `${STATUS_MARK[status]} ${call.name}(${JSON.stringify(call.arguments)})${call.summary?.error ? ` ${call.summary.error}` : ""}`;
+      });
+  return lines.join("\n");
+}
+
+function CodemodeCall(context: ToolRenderContext) {
+  const { code = "" } = (context.args ?? {}) as { code?: string };
+  const content = context.result?.content ?? [];
+  const output = context.result
+    ? content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")
+    : context.output;
+  const images = content.filter((block) => block.type === "image");
+  const made = calls(context);
   return (
     <>
       <ToolOutput>{code}</ToolOutput>
+      {made ? <ToolOutput>{made}</ToolOutput> : null}
       {output ? <ToolOutput>{output}</ToolOutput> : null}
       {images.length > 0 ? (
         <AttachmentGroup>
@@ -71,5 +87,8 @@ function ExecuteCall({ args, result }: ToolRenderContext) {
   );
 }
 
-/** How an `execute` call looks in the transcript: the script, its output, its screenshots. */
-export const renderExecute: ToolRenderer = (context) => <ExecuteCall {...context} />;
+/** How a `codemode` call looks in the transcript: the script, its calls, output and screenshots. */
+export const codemodeView: ToolView = {
+  label: "Run script",
+  render: (context) => <CodemodeCall {...context} />,
+};

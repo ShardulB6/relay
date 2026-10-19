@@ -1,45 +1,23 @@
-import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { Type, type ImageContent, type TextContent } from "@earendil-works/pi-ai";
+import { InlineCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
+import { defineExtension, section } from "@earendil-works/pi-durable";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import quickjsUrl from "quickjs-wasi/quickjs.wasm?url";
 
 import { definePlugin } from "../../core/plugin.ts";
-import { pluginApisPrompt, SCRIPTING_PROMPT } from "./prompt.ts";
-import type { ExecResult } from "./protocol.ts";
-import { ScriptRuntime } from "./runtime.ts";
-import { renderExecute } from "./view.tsx";
-
-const MAX_LOG_CHARS = 8000;
-
-function formatResult(result: ExecResult, acceptsImages: boolean): (TextContent | ImageContent)[] {
-  const parts: string[] = [];
-  if (result.logs.length > 0) {
-    const logs = result.logs.join("\n");
-    parts.push(
-      `Console:\n${logs.length > MAX_LOG_CHARS ? `${logs.slice(0, MAX_LOG_CHARS)}\n… [truncated]` : logs}`,
-    );
-  }
-  parts.push(result.ok ? `Result:\n${result.value}` : `Error:\n${result.error}`);
-
-  const content: (TextContent | ImageContent)[] = [];
-  if (result.images.length > 0 && !acceptsImages) {
-    parts.push(
-      `(${result.images.length} image(s) omitted: the current model does not accept images. Read the page as text instead.)`,
-    );
-  }
-  content.push({ type: "text", text: parts.join("\n\n") });
-  if (acceptsImages) {
-    for (const image of result.images) content.push({ type: "image", ...image });
-  }
-  return content;
-}
+import { LIFELINE_PORT } from "./background.ts";
+import { BROWSER_PROMPT } from "./prompt.ts";
+import { AttachedTabs } from "./tabs.ts";
+import { BROWSER_NAMESPACES, browserTools } from "./tools.ts";
+import { codemodeView } from "./view.tsx";
 
 /**
- * Code-mode browser control: instead of one tool per action, the model writes Puppeteer scripts
- * that run in a sandboxed frame and drive tabs through chrome.debugger.
+ * Code-mode browser control: instead of one tool per action, the model writes a script that calls
+ * browser tools. pi's code mode runs it in a QuickJS sandbox and resumes it after a restart.
  */
 export default definePlugin({
   id: "browser",
   name: "Browser scripting",
-  description: "Lets the agent control tabs by writing Puppeteer scripts (the execute tool).",
+  description: "Lets the agent control tabs by writing scripts (the codemode tool).",
   setup(relay) {
     // If the side panel closes mid-run, nothing in this page gets to detach the debugger, so
     // the service worker is told which tabs are attached and detaches them when the port drops.
@@ -47,7 +25,7 @@ export default definePlugin({
     let attached: number[] = [];
     const report = () => {
       if (!lifeline) {
-        const port = chrome.runtime.connect({ name: "relay-panel" });
+        const port = chrome.runtime.connect({ name: LIFELINE_PORT });
         port.onDisconnect.addListener(() => {
           if (lifeline === port) lifeline = undefined;
         });
@@ -61,56 +39,29 @@ export default definePlugin({
       if (attached.length > 0) report();
     }, 20_000);
 
-    const runtime = new ScriptRuntime(
-      () => relay.scriptApis,
-      (tabIds) => {
-        attached = tabIds;
-        report();
-      },
-    );
-    window.addEventListener("pagehide", () => runtime.detachAll());
-
-    relay.registerPromptSection({ id: "browser", order: 10, content: SCRIPTING_PROMPT });
-    relay.registerPromptSection({
-      id: "browser-plugin-apis",
-      order: 11,
-      content: () => pluginApisPrompt(relay.scriptApis),
+    const tabs = new AttachedTabs((tabIds) => {
+      attached = tabIds;
+      report();
     });
+    window.addEventListener("pagehide", () => tabs.detachAll());
 
-    const parameters = Type.Object({
-      code: Type.String({
-        description:
-          "JavaScript to run. Top-level await is available. A single expression returns its value; longer scripts need `return`.",
+    relay.registerExtension(
+      defineExtension({
+        name: "browser",
+        tools: browserTools(tabs),
+        sections: [section("browser", () => BROWSER_PROMPT, { tag: false })],
       }),
-      timeoutMs: Type.Optional(
-        Type.Number({ description: "Time limit in milliseconds. Default 60000." }),
-      ),
-    });
-    const execute: AgentTool<typeof parameters> = {
-      name: "execute",
-      label: "Run script",
-      description:
-        "Run JavaScript in the browser scripting sandbox to inspect and control the user's tabs. See the Browser scripting section for the available globals.",
-      parameters,
-      executionMode: "sequential",
-      async execute(_toolCallId, params, signal, onUpdate) {
-        const result = await runtime.execute(params.code, {
-          signal,
-          timeoutMs: params.timeoutMs,
-          onLog: (line) => onUpdate?.({ content: [{ type: "text", text: line }], details: {} }),
-        });
-        const acceptsImages = relay.session.model?.input.includes("image") ?? false;
-        const content = formatResult(result, acceptsImages);
-        if (!result.ok) {
-          // Thrown errors reach the model as an error result.
-          throw new Error(content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n"));
-        }
-        return { content, details: { logs: result.logs.length, images: result.images.length } };
-      },
-    };
-    relay.registerTool(execute);
-
-    relay.registerToolRenderer("execute", renderExecute);
+    );
+    relay.registerExtension(
+      createCodemodeExtension({
+        sandbox: new InlineCodemodeSandbox({
+          wasm: WebAssembly.compileStreaming(fetch(quickjsUrl)),
+        }),
+        namespaces: BROWSER_NAMESPACES,
+        models: false,
+      }),
+    );
+    relay.registerToolView("codemode", codemodeView);
 
     relay.on("before_agent_start", async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -119,9 +70,6 @@ export default definePlugin({
     });
 
     // Stop debugging tabs once the agent is idle so the browser's debugging banner goes away.
-    relay.on("agent_end", () => runtime.detachAll());
-    relay.on("session_start", ({ reason }) => {
-      if (reason === "new") runtime.reset();
-    });
+    relay.on("run_end", () => tabs.detachAll());
   },
 });

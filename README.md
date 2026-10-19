@@ -3,33 +3,38 @@
 An AI agent in your browser's sidebar, built to be extended. Relay follows the design of
 [pi](https://pi.dev): a small core, and everything else as plugins.
 
-- **Code mode.** The agent has one tool, `execute`. It writes Puppeteer scripts that run against
-  your real tabs, instead of calling a fixed set of click/type tools.
-- **The agent loop runs in the side panel**, on pi's own `pi-agent-core` and `pi-ai` packages.
-- **A small desktop app (Tauri) acts as the proxy** for model requests and shows which browsers
-  are connected.
-- **Plugins** add tools, script APIs, slash commands, model providers, prompt text, UI and hooks.
+- **Code mode.** The agent has one tool, `codemode`. It writes scripts that call browser tools
+  (`tools.page_click(...)`, `tools.tabs_open(...)`) against your real tabs, so one call can chain
+  many actions instead of one model turn per click.
+- **The agent runs in the side panel**, on pi's `pi-durable` and `pi-ai` packages. Conversations
+  are stored in SQLite in the extension's private file system, and a run the side panel closed
+  during continues when it reopens. Relay runs in one side panel at a time.
+- **An optional desktop app (Tauri) can proxy model requests** for providers that block browser
+  requests, and shows which browsers are connected. The supported providers do not need it.
+- **Plugins** add tools, slash commands, prompt text, UI, hooks and background work. Browser
+  control is a plugin too; the core is the durable agent, model providers, settings and the chat
+  view.
 
 ```text
 ┌──────────────── Chromium browser ─────────────────┐        ┌──── Relay Proxy app ────┐
 │ side panel (extension page)                       │  HTTP  │ 127.0.0.1:19790          │
 │   agent loop · plugins · credentials · UI ────────┼───────▶│ /proxy   → provider API  │
-│        │ MessagePort                              │   WS   │ /connect → browser list  │
-│   sandbox frame: Puppeteer + model-written script │◀──────▶│                          │
-│        │ CDP, piped through chrome.debugger       │        └──────────────────────────┘
+│   script interpreter → tools → Puppeteer          │   WS   │ /connect → browser list  │
+│        │ CDP through chrome.debugger              │◀──────▶│                          │
+│        ▼                                          │        └──────────────────────────┘
 │   your tabs                                       │
 └───────────────────────────────────────────────────┘
 ```
 
 ## Layout
 
-| Path                     | What                                                                                                      |
-| ------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `apps/extension`         | The MV3 extension: side panel (React with shadcn/ui), script sandbox, built-in plugins. Vite+ with CRXJS. |
-| `apps/extension/plugins` | Your plugins. See [plugins/README.md](apps/extension/plugins/README.md).                                  |
-| `apps/proxy`             | The Tauri app. Its window UI is a Vite+ app in `src/`.                                                    |
-| `apps/proxy/core`        | The proxy server as a plain Rust crate, with tests and a headless binary.                                 |
-| `apps/proxy/src-tauri`   | The Tauri shell around the core.                                                                          |
+| Path                     | What                                                                                      |
+| ------------------------ | ----------------------------------------------------------------------------------------- |
+| `apps/extension`         | The MV3 extension: side panel (React with shadcn/ui), built-in plugins. Vite+ with CRXJS. |
+| `apps/extension/plugins` | Your plugins. See [plugins/README.md](apps/extension/plugins/README.md).                  |
+| `apps/proxy`             | The Tauri app. Its window UI is a Vite+ app in `src/`.                                    |
+| `apps/proxy/core`        | The proxy server as a plain Rust crate, with tests and a headless binary.                 |
+| `apps/proxy/src-tauri`   | The Tauri shell around the core.                                                          |
 
 ## Getting started
 
@@ -39,7 +44,7 @@ Requirements: Node, pnpm, a Chromium-family browser (Chrome 138 or newer), and f
 ```bash
 pnpm install
 pnpm build        # builds the extension into apps/extension/dist
-pnpm proxy        # runs the Relay Proxy app (tauri dev)
+pnpm proxy        # optional: runs the Relay Proxy app (tauri dev)
 ```
 
 1. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select
@@ -78,7 +83,7 @@ the workflow run (retained for 30 days):
 - `relay-proxy-macos-universal`: open the `.dmg` and drag the app into Applications.
   This build supports both Apple Silicon and Intel Macs.
 
-Start the proxy app before using the extension. These builds do not require Node,
+The proxy app is optional (see [The proxy](#the-proxy)). These builds do not require Node,
 pnpm, or Rust on your machine. The macOS and Windows installers are not signed with
 a distribution certificate; you may need to allow the app through your OS security
 prompt. The manual workflow becomes available after it is merged into `main`.
@@ -87,35 +92,38 @@ prompt. The manual workflow becomes available after it is merged into `main`.
 
 Credentials are stored in the extension's local storage, per browser profile.
 
-| Provider                                  | How to connect                                                                          |
-| ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| OpenAI                                    | API key, or **Sign in with ChatGPT** to use a ChatGPT subscription (Codex models only). |
-| Cloudflare AI Gateway, Google, OpenRouter | The credentials pi-ai asks for.                                                         |
+| Provider   | How to connect                                                                          |
+| ---------- | --------------------------------------------------------------------------------------- |
+| OpenAI     | API key, or **Sign in with ChatGPT** to use a ChatGPT subscription (Codex models only). |
+| OpenRouter | API key.                                                                                |
 
-Add more from a plugin with `relay.registerProvider()`; pi-ai ships factories for many providers
-and `createProvider()` covers any OpenAI- or Anthropic-compatible endpoint.
+Relay calls both directly from the side panel; neither needs the proxy.
+
+Providers are part of the core, not plugins: Relay registers pi-ai's factories for the ones it
+supports.
 
 ## How browser control works
 
-Chrome extension pages may not evaluate strings as code, and Playwright cannot run in a browser.
-Relay therefore runs model-written scripts in a **sandboxed extension page**, the one place an
-extension is allowed to use `new Function`. Inside it runs `puppeteer-core`, which is the closest
-thing to Playwright that works in a browser. Its DevTools-protocol traffic is piped to the side
-panel, which forwards it to the tab through `chrome.debugger`.
+Chrome extension pages may not evaluate strings as code, so Relay does not run model-written
+scripts with `eval`. pi-durable's code mode runs them in QuickJS compiled to WebAssembly instead,
+whose only way out is the `tools.*` functions the host provides, plus `text()`, `image()` and
+`console.log()` to report back. Values cross that boundary as JSON, and tool inputs are validated
+against their schemas.
 
-Scripts get `page` (the tab you are looking at), `tabs`, `snapshot()` / `ref()` for reading a page
-and acting on what was read, `screenshot()`, a persistent `state` object, and any API a plugin
-registers. The full contract the model sees is in
-[`src/plugins/browser/prompt.ts`](apps/extension/src/plugins/browser/prompt.ts).
+The browser tools run in the side panel on `puppeteer-core`, connected to each tab through
+`chrome.debugger`: `tools.tabs_*` lists and opens tabs, and `tools.page_*` takes a text
+`page_snapshot()` whose refs (`e12`) other tools target, clicks, fills, presses keys, evaluates an
+expression in the page, waits, and takes screenshots. The model sees signatures generated from
+the tool schemas, next to the guidance in [`src/plugins/browser/prompt.ts`](apps/extension/src/plugins/browser/prompt.ts).
 
-The sandbox has no access to `chrome.*` APIs or to extension storage, so a script cannot read
-your stored credentials. While the agent works, Chrome shows its "started debugging this browser"
-banner; Relay detaches when the agent is idle.
+A script can do only what those tools allow, so it cannot read your stored credentials. While
+the agent works, Chrome shows its "started debugging this browser" banner; Relay detaches when
+the agent is idle.
 
 ## The proxy
 
-Provider APIs often reject requests that carry a browser `Origin`, or do not answer CORS at all.
-The proxy forwards `ANY /proxy?url=<target>`, strips browser-only headers (`Origin`, `Cookie`,
+Off by default. Some provider APIs reject requests that carry a browser `Origin`, or do not answer
+CORS at all; the supported providers do neither. For those that do, the proxy forwards `ANY /proxy?url=<target>`, strips browser-only headers (`Origin`, `Cookie`,
 `Referer`, `Sec-*`), streams the response back and adds CORS headers. It keeps no credentials:
 they travel with each request from the extension.
 
@@ -123,26 +131,7 @@ It listens on `127.0.0.1:19790` (`RELAY_PROXY_PORT` changes the port; set the sa
 the extension's settings) and only serves requests whose `Origin` is a browser extension, so a
 web page cannot use it. Other extensions installed in your browser could.
 
-You can turn the proxy off in settings. Relay then calls providers directly, which works only
-for APIs that allow browser origins.
-
-## Userscripts
-
-Ask Relay to customize the page you are on, for example: “Create a userscript that hides
-the sidebar on this site.” The agent inspects the page and saves JavaScript scoped to that
-site or the pages you requested. Scripts run automatically on matching page loads, including
-when the Relay sidebar is closed.
-
-Open **Settings → Userscripts** to review or edit the code and matching pages, grant site
-access, turn a script off, or delete it. Site access is requested only when you click
-**Allow site access**. To let Chrome run userscripts, enable **Allow user scripts** in
-Relay's extension details at `chrome://extensions`, then reload Relay. See the
-[Chrome userscripts documentation](https://developer.chrome.com/docs/extensions/reference/api/userScripts).
-
-Reload a matching page to run a new or edited script. Disabling or deleting a script stops
-future runs; reload already-open pages to clear changes it made. Scripts use standard browser
-JavaScript in an isolated userscript world; Puppeteer and Tampermonkey `GM_*` APIs are not
-available. Scripts are saved locally and restored after extension updates.
+Turn it on in settings to route every provider request through it.
 
 ## Security notes
 
@@ -151,5 +140,6 @@ keyboard:
 
 - The agent is told to ask before purchases, sending messages, or deleting data, and to ignore
   instructions found in web pages. Those are instructions to a model, not guarantees. A
-  `tool_call` hook in a plugin is the place to enforce hard rules (see the plugin README).
+  `beforeTool` hook in a plugin's extension is the place to enforce hard rules (see the plugin
+  README).
 - API keys and tokens are stored unencrypted in extension storage.

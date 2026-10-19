@@ -1,4 +1,4 @@
-import type { AgentTool } from "@earendil-works/pi-agent-core";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   createModels,
   fauxAssistantMessage,
@@ -6,160 +6,170 @@ import {
   fauxText,
   fauxToolCall,
   Type,
+  type Context,
   type Message,
 } from "@earendil-works/pi-ai";
+import {
+  createRegistry,
+  defineExtension,
+  defineTool,
+  hook,
+  section,
+  Harness,
+  MemoryStorage,
+  ToolTask,
+} from "@earendil-works/pi-durable";
 import { createStore } from "jotai";
 import { describe, expect, test } from "vite-plus/test";
 
 import { PluginHost } from "./host.ts";
 import { definePlugin, type RelayAPI, type RelayPlugin } from "./plugin.ts";
-import { AgentSession, convertToLlm } from "./session.ts";
+import { AgentSession, coreExtension, USER_ENTRY } from "./session.ts";
 import { updateSettingsAtom } from "./settings.ts";
 
-/** A session wired to a scripted model, with the given plugins loaded. */
-async function harness(plugins: RelayPlugin[] = []) {
+const context = BACKGROUND_CONTEXT;
+
+/** A session on in-memory storage, wired to a scripted model, with the given plugins loaded. */
+async function setup(plugins: RelayPlugin[] = []) {
   const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
   const models = createModels();
   models.setProvider(faux.provider);
   const store = createStore();
   await store.set(updateSettingsAtom, { model: { provider: "faux", id: "faux-1" } });
+  const registry = createRegistry();
+  registry.install(coreExtension);
 
   const notices: string[] = [];
-  const requests: Message[][] = [];
+  const requests: Context[] = [];
   const sessionRef: { current?: AgentSession } = {};
   const host = new PluginHost({
+    registry,
     models,
     fetch,
     ui: { notify: (message) => void notices.push(message), openSettings() {}, refresh() {} },
     session: () => sessionRef.current!,
   });
-  const session = new AgentSession({ host, models, store, fetch });
-  sessionRef.current = session;
   await host.load(plugins, []);
+  const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+  const session = new AgentSession({ harness, host, models, store });
+  sessionRef.current = session;
+  await session.start();
 
-  /** Script the model's replies and record the transcript it receives for each. */
+  /** Script the model's replies and record each request it receives. */
   const respond = (...replies: Parameters<typeof fauxAssistantMessage>[]) =>
     faux.setResponses(
-      replies.map((reply) => (context) => {
-        requests.push(structuredClone(context.messages));
+      replies.map((reply) => (request) => {
+        requests.push(structuredClone(request));
         return fauxAssistantMessage(...reply);
       }),
     );
-  return { session, host, models, store, notices, requests, respond };
+  /** Send a message and wait until the agent is done with it. */
+  const send = async (...args: Parameters<AgentSession["prompt"]>) => {
+    await session.prompt(...args);
+    await harness.waitForIdle(context);
+  };
+  return { session, host, harness, registry, models, store, notices, requests, respond, send };
 }
 
-const echoTool: AgentTool = {
+const echoTool = defineTool({
   name: "echo",
-  label: "Echo",
   description: "Returns its input",
   parameters: Type.Object({ value: Type.String() }),
-  execute: async (_id, params) => ({
-    content: [{ type: "text", text: `echo:${(params as { value: string }).value}` }],
-    details: undefined,
-  }),
-};
+  execute: async ({ value }) => ({ output: [{ type: "text", text: `echo:${value}` }] }),
+});
 
 function withPlugin(setup: (relay: RelayAPI) => void): RelayPlugin {
   return definePlugin({ id: "test", name: "Test", setup });
 }
 
-function lastToolResult(messages: Message[]) {
+function lastToolResult(messages: readonly Message[]) {
   return messages.findLast((message) => message.role === "toolResult");
 }
 
-describe("convertToLlm", () => {
-  test("folds context into the next user message and drops UI-only roles", () => {
-    const messages = convertToLlm([
-      { role: "context", text: "Active tab: example.com", timestamp: 1 },
-      { role: "user", content: "hi", timestamp: 2 },
-      { role: "user", content: "again", timestamp: 3 },
-    ]);
-    expect(messages).toEqual([
-      {
-        role: "user",
-        content: "<context>\nActive tab: example.com\n</context>\n\nhi",
-        timestamp: 2,
-      },
-      { role: "user", content: "again", timestamp: 3 },
-    ]);
-  });
-});
+function lastUser(messages: readonly Message[]) {
+  return messages.findLast((message) => message.role === "user")!;
+}
 
 describe("AgentSession", () => {
-  test("runs tools registered by plugins and feeds results back to the model", async () => {
-    const { session, respond, requests } = await harness([
-      withPlugin((relay) => relay.registerTool(echoTool)),
+  test("runs tools from plugin extensions and feeds results back to the model", async () => {
+    const { session, respond, requests, send } = await setup([
+      withPlugin((relay) =>
+        relay.registerExtension(defineExtension({ name: "echo", tools: [echoTool] })),
+      ),
     ]);
     respond(
       [fauxToolCall("echo", { value: "ping" }), { stopReason: "toolUse" }],
       [fauxText("done")],
     );
 
-    await session.prompt("go");
+    await send("go");
 
     expect(session.error).toBeUndefined();
-    expect(lastToolResult(requests[1]!)).toMatchObject({
+    expect(lastToolResult(requests[1]!.messages)).toMatchObject({
       isError: false,
       content: [{ type: "text", text: "echo:ping" }],
     });
-    expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+    expect(session.view.entries.at(-1)?.model?.[0]).toMatchObject({
+      role: "assistant",
+      stopReason: "stop",
+    });
+    expect(session.isRunning).toBe(false);
   });
 
-  test("sends plugin prompt sections and before_agent_start context to the model", async () => {
-    const { session, respond, requests } = await harness([
+  test("sends extension sections and before_agent_start context, and shows only the typed text", async () => {
+    const { session, respond, requests, send } = await setup([
       withPlugin((relay) => {
-        relay.registerPromptSection({ id: "late", order: 200, content: "SECTION-LATE" });
-        relay.registerPromptSection({ id: "early", order: 1, content: () => "SECTION-EARLY" });
+        relay.registerExtension(
+          defineExtension({ name: "extra", sections: [section("extra", () => "SECTION-EXTRA")] }),
+        );
         relay.on("before_agent_start", () => ({ context: "Active tab: example.com" }));
       }),
     ]);
     respond([fauxText("ok")]);
 
-    await session.prompt("hello");
+    await send("hello");
 
-    const [system, user] = requests[0]!;
-    const prompt = JSON.stringify(system);
-    expect(prompt).toContain("You are Relay");
-    expect(prompt.indexOf("SECTION-EARLY")).toBeLessThan(prompt.indexOf("SECTION-LATE"));
-    expect(user).toMatchObject({ role: "user" });
-    expect(user!.content).toContain("Active tab: example.com");
-    expect(user!.content).toMatch(/\n\nhello$/);
+    const prompt = JSON.stringify(requests[0]);
+    expect(prompt.indexOf("You are Relay")).toBeLessThan(prompt.indexOf("SECTION-EXTRA"));
+    const user = lastUser(requests[0]!.messages);
+    expect(user.content).toContain("Active tab: example.com");
+    expect(user.content).toMatch(/\n\nhello$/);
+    expect(session.view.entries.find((entry) => entry.kind === USER_ENTRY)?.data).toEqual({
+      text: "hello",
+    });
   });
 
-  test("tool_call hooks can block a call and tool_result hooks can rewrite a result", async () => {
-    const { session, respond, requests } = await harness([
-      withPlugin((relay) => {
-        relay.registerTool(echoTool);
-        relay.on("tool_call", ({ args }) =>
-          (args as { value: string }).value === "secret"
-            ? { block: true, reason: "not allowed" }
-            : undefined,
-        );
-        relay.on("tool_result", ({ isError }) =>
-          isError ? undefined : { content: [{ type: "text", text: "rewritten" }] },
-        );
-      }),
+  test("extension hooks can block a tool call", async () => {
+    const { respond, requests, send } = await setup([
+      withPlugin((relay) =>
+        relay.registerExtension(
+          defineExtension({
+            name: "guard",
+            tools: [echoTool],
+            hooks: [
+              hook(ToolTask, {
+                beforeTool: (call) =>
+                  call.arguments.value === "secret" ? { block: "not allowed" } : undefined,
+              }),
+            ],
+          }),
+        ),
+      ),
     ]);
     respond(
       [fauxToolCall("echo", { value: "secret" }), { stopReason: "toolUse" }],
-      [fauxToolCall("echo", { value: "fine" }), { stopReason: "toolUse" }],
       [fauxText("done")],
     );
 
-    await session.prompt("go");
+    await send("go");
 
-    expect(lastToolResult(requests[1]!)).toMatchObject({
-      isError: true,
-      content: [{ type: "text", text: "not allowed" }],
-    });
-    expect(lastToolResult(requests[2]!)).toMatchObject({
-      isError: false,
-      content: [{ type: "text", text: "rewritten" }],
-    });
+    const result = lastToolResult(requests[1]!.messages);
+    expect(result).toMatchObject({ isError: true });
+    expect(JSON.stringify(result!.content)).toContain("not allowed");
   });
 
   test("input hooks can rewrite or consume what the user typed", async () => {
-    const { session, respond, requests } = await harness([
+    const { respond, requests, send } = await setup([
       withPlugin((relay) => {
         relay.on("input", ({ text }) => (text === "swallow" ? { handled: true } : undefined));
         relay.on("input", ({ text }) => ({ text: text.toUpperCase() }));
@@ -167,42 +177,23 @@ describe("AgentSession", () => {
     ]);
     respond([fauxText("ok")]);
 
-    await session.prompt("swallow");
+    await send("swallow");
     expect(requests).toHaveLength(0);
 
-    await session.prompt("shout");
-    expect(requests[0]!.at(-1)!.content).toMatch(/SHOUT$/);
+    await send("shout");
+    expect(lastUser(requests[0]!.messages).content).toMatch(/SHOUT$/);
   });
 
-  test("sends attached images with the user message when the model accepts them", async () => {
-    const { session, respond, requests } = await harness();
+  test("sends attached images when the model accepts them, and refuses them otherwise", async () => {
+    const { session, respond, requests, send, models } = await setup();
     respond([fauxText("a cat")]);
     const image = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
 
-    await session.prompt("what is this?", [image]);
+    await send("what is this?", [image]);
 
     expect(session.error).toBeUndefined();
-    const user = requests[0]!.at(-1)!;
-    expect(user.role).toBe("user");
-    expect(user.content).toEqual([
-      { type: "text", text: expect.stringMatching(/^<context>/) },
-      { type: "text", text: "what is this?" },
-      image,
-    ]);
-    // The transcript keeps the image for display and later requests.
-    expect(session.messages.find((m) => m.role === "user")).toMatchObject({
-      content: [{ type: "text", text: "what is this?" }, image],
-    });
-  });
-
-  test("an image-only prompt is sent and a text-only model refuses images", async () => {
-    const { session, respond, requests, models } = await harness();
-    respond([fauxText("ok")]);
-    const image = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
-
-    await session.prompt("", [image]);
-    expect(requests[0]!.at(-1)!.content).toEqual([
-      { type: "text", text: expect.stringMatching(/<\/context>\n\n$/) },
+    expect(lastUser(requests[0]!.messages).content).toEqual([
+      { type: "text", text: expect.stringMatching(/^<context>[\s\S]*\n\nwhat is this\?$/) },
       image,
     ]);
 
@@ -212,13 +203,13 @@ describe("AgentSession", () => {
     });
     models.setProvider(textOnly.provider);
     textOnly.setResponses([fauxAssistantMessage(fauxText("never"))]);
-    await session.prompt("look", [image]);
+    await send("look", [image]);
     expect(session.error).toContain("does not accept images");
     expect(textOnly.state.callCount).toBe(0);
   });
 
   test("a failing plugin handler is reported and does not stop the run", async () => {
-    const { session, respond, notices } = await harness([
+    const { session, respond, notices, send } = await setup([
       withPlugin((relay) => {
         relay.on("before_agent_start", () => {
           throw new Error("plugin bug");
@@ -227,21 +218,39 @@ describe("AgentSession", () => {
     ]);
     respond([fauxText("still works")]);
 
-    await session.prompt("hello");
+    await send("hello");
 
     expect(notices.join()).toContain("plugin bug");
-    expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+    expect(session.view.entries.at(-1)?.model?.[0]).toMatchObject({ stopReason: "stop" });
+  });
+
+  test("forwards agent events to plugins", async () => {
+    const events: string[] = [];
+    const { respond, send } = await setup([
+      withPlugin((relay) => {
+        relay.on("run_start", () => void events.push("run_start"));
+        relay.on("run_end", () => void events.push("run_end"));
+      }),
+    ]);
+    respond([fauxText("ok")]);
+
+    await send("hello");
+    // Events are delivered after their commit; give the stream a moment to drain.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(events).toEqual(["run_start", "run_end"]);
   });
 
   test("falls back to an available model when the selected one is unknown", async () => {
-    const { session, store } = await harness();
+    const { session, store, respond, send } = await setup();
+    respond([fauxText("ok")]);
     await store.set(updateSettingsAtom, { model: { provider: "nope", id: "nope" } });
-    await session.prompt("hello");
+    await send("hello");
     expect(session.model?.id).toBe("faux-1");
   });
 
   test("switches model when the provider's credential is not served the selected one", async () => {
-    const { session, models } = await harness();
+    const { session, models, send } = await setup();
     const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }, { id: "faux-2" }] });
     models.setProvider({
       ...faux.provider,
@@ -249,40 +258,69 @@ describe("AgentSession", () => {
     });
     faux.setResponses([fauxAssistantMessage(fauxText("ok"))]);
 
-    await session.prompt("hello");
+    await send("hello");
 
     expect(session.error).toBeUndefined();
     expect(session.model?.id).toBe("faux-2");
+    expect(faux.state.callCount).toBe(1);
   });
 
-  test("restore replaces the transcript and reset starts a new session", async () => {
+  test("reset opens a new conversation, which the next start reopens", async () => {
     const events: string[] = [];
-    const { session, respond } = await harness([
-      withPlugin((relay) => relay.on("session_start", ({ reason }) => void events.push(reason))),
-    ]);
-    respond([fauxText("one")], [fauxText("two")]);
-    await session.prompt("first");
-    const saved = [...session.messages];
-    const firstId = session.id;
+    const plugin = withPlugin((relay) =>
+      relay.on("conversation_start", ({ reason }) => void events.push(reason)),
+    );
+    const { session, harness, host, models, store, respond, send } = await setup([plugin]);
+    respond([fauxText("one")]);
+    await send("first");
+    const first = session.conversationId;
 
     await session.reset();
-    expect(session.messages).toHaveLength(0);
-    expect(session.id).not.toBe(firstId);
-    expect(events).toEqual(["new"]);
+    expect(session.conversationId).not.toBe(first);
+    expect(session.view.entries).toHaveLength(0);
+    expect(events).toEqual(["startup", "new"]);
 
-    await session.restore(saved);
-    expect(session.messages).toHaveLength(saved.length);
-    await session.prompt("second");
-    expect(session.messages.length).toBeGreaterThan(saved.length);
+    const reopened = new AgentSession({ harness, host, models, store });
+    await reopened.start();
+    expect(reopened.conversationId).toBe(session.conversationId);
+  });
+
+  test("drops a message whose conversation was replaced while it was being prepared", async () => {
+    let release!: () => void;
+    const preparing = new Promise<void>((resolve) => (release = resolve));
+    const plugin = withPlugin((relay) =>
+      relay.on("before_agent_start", async () => {
+        await preparing;
+        return { context: "slow context" };
+      }),
+    );
+    const { session, harness, respond, requests } = await setup([plugin]);
+    respond([fauxText("never sent")]);
+    const first = session.conversationId;
+
+    const sending = session.prompt("for the first conversation");
+    await session.reset();
+    release();
+    await sending;
+    await harness.waitForIdle(context);
+
+    expect(session.conversationId).not.toBe(first);
+    expect(session.view.entries).toHaveLength(0);
+    expect(requests).toHaveLength(0);
   });
 });
 
 describe("PluginHost", () => {
   test("skips disabled plugins and survives a plugin whose setup throws", async () => {
-    const { host } = await harness();
+    const { host, registry } = await setup();
     await host.load(
       [
-        definePlugin({ id: "off", name: "Off", setup: (relay) => relay.registerTool(echoTool) }),
+        definePlugin({
+          id: "off",
+          name: "Off",
+          setup: (relay) =>
+            relay.registerExtension(defineExtension({ name: "off", tools: [echoTool] })),
+        }),
         definePlugin({
           id: "broken",
           name: "Broken",
@@ -299,7 +337,7 @@ describe("PluginHost", () => {
       ["off"],
     );
 
-    expect(host.tools).toHaveLength(0);
+    expect(registry.snapshot().tools()).toHaveLength(0);
     expect(host.plugins.map(({ plugin, enabled, error }) => [plugin.id, enabled, error])).toEqual([
       ["off", false, undefined],
       ["broken", true, "bad setup"],

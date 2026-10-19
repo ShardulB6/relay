@@ -219,9 +219,7 @@ export function snapshotInPage(options: SnapshotOptions): string {
       return;
     } else if (tag === "iframe") {
       flushText();
-      push(
-        `[iframe] ${clip(el.getAttribute("src") ?? "", 100)} (use page.frames() to look inside)`,
-      );
+      push(`[iframe] ${clip(el.getAttribute("src") ?? "", 100)} (contents not included)`);
       return;
     }
 
@@ -242,7 +240,7 @@ export function snapshotInPage(options: SnapshotOptions): string {
   flushText();
   if (truncated) {
     lines.push(
-      `… snapshot truncated at ${maxChars} characters. Narrow it with snapshot({ within: "<css selector>" }) or snapshot({ interactiveOnly: true }).`,
+      `… snapshot truncated at ${maxChars} characters. Narrow it with tools.page_snapshot({ within: "<css selector>" }) or tools.page_snapshot({ interactiveOnly: true }).`,
     );
   }
   return lines.join("\n");
