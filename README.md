@@ -9,8 +9,8 @@ An AI agent in your browser's sidebar, built to be extended. Relay follows the d
 - **The agent runs in the side panel**, on pi's `pi-durable` and `pi-ai` packages. Conversations
   are stored in SQLite in the extension's private file system, and a run the side panel closed
   during continues when it reopens. Relay runs in one side panel at a time.
-- **A small desktop app (Tauri) acts as the proxy** for model requests and shows which browsers
-  are connected.
+- **An optional desktop app (Tauri) can proxy model requests** for providers that block browser
+  requests, and shows which browsers are connected. The supported providers do not need it.
 - **Plugins** add tools, slash commands, prompt text, UI, hooks and background work. Browser
   control is a plugin too; the core is the durable agent, model providers, settings and the chat
   view.
@@ -44,7 +44,7 @@ Requirements: Node, pnpm, a Chromium-family browser (Chrome 138 or newer), and f
 ```bash
 pnpm install
 pnpm build        # builds the extension into apps/extension/dist
-pnpm proxy        # runs the Relay Proxy app (tauri dev)
+pnpm proxy        # optional: runs the Relay Proxy app (tauri dev)
 ```
 
 1. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select
@@ -83,7 +83,7 @@ the workflow run (retained for 30 days):
 - `relay-proxy-macos-universal`: open the `.dmg` and drag the app into Applications.
   This build supports both Apple Silicon and Intel Macs.
 
-Start the proxy app before using the extension. These builds do not require Node,
+The proxy app is optional (see [The proxy](#the-proxy)). These builds do not require Node,
 pnpm, or Rust on your machine. The macOS and Windows installers are not signed with
 a distribution certificate; you may need to allow the app through your OS security
 prompt. The manual workflow becomes available after it is merged into `main`.
@@ -92,10 +92,12 @@ prompt. The manual workflow becomes available after it is merged into `main`.
 
 Credentials are stored in the extension's local storage, per browser profile.
 
-| Provider                                  | How to connect                                                                          |
-| ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| OpenAI                                    | API key, or **Sign in with ChatGPT** to use a ChatGPT subscription (Codex models only). |
-| Cloudflare AI Gateway, Google, OpenRouter | The credentials pi-ai asks for.                                                         |
+| Provider   | How to connect                                                                          |
+| ---------- | --------------------------------------------------------------------------------------- |
+| OpenAI     | API key, or **Sign in with ChatGPT** to use a ChatGPT subscription (Codex models only). |
+| OpenRouter | API key.                                                                                |
+
+Relay calls both directly from the side panel; neither needs the proxy.
 
 Providers are part of the core, not plugins: Relay registers pi-ai's factories for the ones it
 supports.
@@ -120,8 +122,8 @@ the agent is idle.
 
 ## The proxy
 
-Provider APIs often reject requests that carry a browser `Origin`, or do not answer CORS at all.
-The proxy forwards `ANY /proxy?url=<target>`, strips browser-only headers (`Origin`, `Cookie`,
+Off by default. Some provider APIs reject requests that carry a browser `Origin`, or do not answer
+CORS at all; the supported providers do neither. For those that do, the proxy forwards `ANY /proxy?url=<target>`, strips browser-only headers (`Origin`, `Cookie`,
 `Referer`, `Sec-*`), streams the response back and adds CORS headers. It keeps no credentials:
 they travel with each request from the extension.
 
@@ -129,8 +131,7 @@ It listens on `127.0.0.1:19790` (`RELAY_PROXY_PORT` changes the port; set the sa
 the extension's settings) and only serves requests whose `Origin` is a browser extension, so a
 web page cannot use it. Other extensions installed in your browser could.
 
-You can turn the proxy off in settings. Relay then calls providers directly, which works only
-for APIs that allow browser origins.
+Turn it on in settings to route every provider request through it.
 
 ## Security notes
 

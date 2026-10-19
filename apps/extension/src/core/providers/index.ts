@@ -1,6 +1,4 @@
 import type { MutableModels, Provider } from "@earendil-works/pi-ai";
-import { cloudflareAIGatewayProvider } from "@earendil-works/pi-ai/providers/cloudflare-ai-gateway";
-import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 
@@ -20,7 +18,5 @@ export function registerProviders(models: MutableModels, fetch: typeof globalThi
     ...forBrowser(openaiProvider(), chatgptOAuth(fetch)),
     filterModels: chatgptModels,
   });
-  models.setProvider(forBrowser(cloudflareAIGatewayProvider()));
-  models.setProvider(forBrowser(googleProvider()));
   models.setProvider(forBrowser(openrouterProvider()));
 }
