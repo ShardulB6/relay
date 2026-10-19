@@ -22,6 +22,6 @@ export default defineManifest({
     extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
   },
   permissions: ["sidePanel", "debugger", "tabs", "storage", "unlimitedStorage"],
-  // Only the local proxy app; provider APIs are reached through it.
+  // The optional local proxy app. Supported provider APIs answer CORS, so they need no entry.
   host_permissions: ["http://127.0.0.1/*", "http://localhost/*"],
 });
