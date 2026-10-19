@@ -59,11 +59,12 @@ GitHub Actions runs CI on pull requests and pushes to `main`. Feature branch pus
 are checked through their pull request, so they do not trigger a second CI run.
 It checks formatting, lint and types, runs unit tests, and builds the extension.
 
-To publish a release, open **Actions → Create release → Run workflow** on `main` and enter a
-version such as `0.2.0`. It sets that version in `apps/extension/package.json`, commits it to
-`main`, tags `v0.2.0`, and publishes a GitHub release with the built extension ZIP attached and
-the pull requests merged since the previous release listed in its notes. Pushing a `v*` tag
-yourself does the same, as long as it matches the version in `package.json`.
+To publish a release, open **Actions → Release → Run workflow** on `main` and enter a version
+such as `0.2.0`. It sets that version in `apps/extension/package.json` and builds the extension.
+If the build passes, it commits the version to `main`, tags `v0.2.0`, and publishes a GitHub
+release with the extension ZIP attached and the pull requests merged since the previous release
+listed in its notes. Releases are immutable once published, so a broken release is fixed by
+releasing a new version.
 
 ## Providers
 
