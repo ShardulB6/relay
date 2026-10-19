@@ -18,9 +18,7 @@ export default definePlugin({
         description: "The forecast for a city.",
         parameters: Type.Object({ city: Type.String() }),
         execute: async ({ city }) => {
-          const response = await relay.fetch(
-            `https://wttr.in/${encodeURIComponent(city)}?format=3`,
-          );
+          const response = await fetch(`https://wttr.in/${encodeURIComponent(city)}?format=3`);
           if (!response.ok) throw new Error(`No forecast for ${city}`);
           return response.text();
         },
@@ -48,7 +46,6 @@ the chat view.
 | `relay.registerSettingsPage(render)` | Give the plugin a settings page (below).                                |
 | `relay.on(event, handler)`           | Handle `before_agent_start` or `run_end` (below).                       |
 | `relay.storage`                      | Storage private to the plugin: `get`, `set`, `delete`, `keys`, `watch`. |
-| `relay.fetch`                        | `fetch` that goes through the Relay Proxy app when the proxy is on.     |
 
 ## Tools
 

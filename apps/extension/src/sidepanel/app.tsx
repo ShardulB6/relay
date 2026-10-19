@@ -32,7 +32,6 @@ import {
 } from "react";
 import { toast } from "sonner";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Empty,
@@ -61,26 +60,11 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { cn } from "@/lib/utils";
 
 import type { RelayApp } from "../core/app.ts";
-import type { ProxyStatus } from "../core/proxy.ts";
 import { acceptsImages, preferredModel } from "../core/session.ts";
 import { settingsAtom, updateSettingsAtom } from "../core/settings.ts";
 import { IMAGE_TYPES, imageFiles, prepareImage } from "./images.ts";
 import { LoginDialog, SettingsView, type LoginDialogState } from "./settings.tsx";
 import { Transcript } from "./transcript.tsx";
-
-const PROXY_TITLE: Record<ProxyStatus, string> = {
-  off: "Proxy off: requests go straight to the provider",
-  connecting: "Connecting to the Relay Proxy app…",
-  connected: "Connected to the Relay Proxy app",
-  unreachable: "Relay Proxy app not reachable",
-};
-
-const PROXY_DOT: Record<ProxyStatus, string> = {
-  off: "bg-muted-foreground/50",
-  connecting: "bg-muted-foreground/50",
-  connected: "bg-emerald-500",
-  unreachable: "bg-destructive",
-};
 
 const THINKING_LABEL: Record<ModelThinkingLevel, string> = {
   off: "Off",
@@ -140,19 +124,7 @@ function Header({
 
   return (
     <header className="flex items-center gap-1 border-b p-2 pl-3">
-      <span className="font-heading font-semibold">Relay</span>
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <span
-              role="img"
-              aria-label={PROXY_TITLE[app.proxy.status]}
-              className={cn("mx-1 size-2 shrink-0 rounded-full", PROXY_DOT[app.proxy.status])}
-            />
-          }
-        />
-        <TooltipContent side="bottom">{PROXY_TITLE[app.proxy.status]}</TooltipContent>
-      </Tooltip>
+      <span className="mr-2 font-heading font-semibold">Relay</span>
       <Select
         value={current ? key(current) : null}
         onValueChange={(value) => {
@@ -470,7 +442,6 @@ function Chat({
   setImages: Dispatch<SetStateAction<ImageContent[]>>;
 }) {
   const { session } = app;
-  const { proxyUrl } = useAtomValue(settingsAtom);
   const isEmpty = session.view.entries.length === 0 && session.inbox.length === 0 && !session.error;
 
   return (
@@ -494,18 +465,6 @@ function Chat({
         // A new conversation gets a new scroller, so its scroll state starts over.
         <Transcript key={session.conversationId} app={app} />
       )}
-      {app.proxy.status === "unreachable" ? (
-        <Alert variant="destructive" className="mx-2 mb-2 w-auto" role="status">
-          <AlertDescription>
-            The Relay Proxy app is not reachable at {proxyUrl}, so model requests will fail. Start
-            the app, or turn the proxy off in{" "}
-            <button type="button" className="underline underline-offset-3" onClick={openSettings}>
-              settings
-            </button>
-            .
-          </AlertDescription>
-        </Alert>
-      ) : null}
       <Composer app={app} draft={draft} setDraft={setDraft} images={images} setImages={setImages} />
     </>
   );
@@ -524,7 +483,6 @@ export function App({ app }: { app: RelayApp }) {
   useEffect(() => {
     const subscriptions = [
       app.session.onChange.on(rerender),
-      app.proxy.onStatus.on(rerender),
       app.ui.onNotice.on(({ message, level }) =>
         level === "error" ? toast.error(message) : toast(message),
       ),

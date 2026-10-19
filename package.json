@@ -8,8 +8,6 @@
     "build": "vp run -r build",
     "test": "vp run -r test",
     "check": "vp check",
-    "proxy": "vp run @relay/proxy#app",
-    "proxy:build": "vp run @relay/proxy#app:build",
     "prepare": "vp config"
   },
   "devDependencies": {

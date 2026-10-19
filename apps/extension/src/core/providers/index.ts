@@ -13,9 +13,9 @@ function forBrowser(provider: Provider, oauth?: Provider["auth"]["oauth"]): Prov
 }
 
 /** The model providers Relay supports. Plugins cannot add more. */
-export function registerProviders(models: MutableModels, fetch: typeof globalThis.fetch): void {
+export function registerProviders(models: MutableModels): void {
   models.setProvider({
-    ...forBrowser(openaiProvider(), chatgptOAuth(fetch)),
+    ...forBrowser(openaiProvider(), chatgptOAuth()),
     filterModels: chatgptModels,
   });
   models.setProvider(forBrowser(openrouterProvider()));

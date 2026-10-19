@@ -26,7 +26,6 @@ export interface HostDependencies {
   registry: Registry;
   /** Extensions installed after the plugins, whose names and tools plugins must not take. */
   reserved: readonly Extension[];
-  fetch: typeof fetch;
   /** Report a plugin failure to the user. */
   notify(message: string): void;
 }
@@ -80,7 +79,6 @@ export class PluginHost {
       on: <E extends RelayEventName>(event: E, handler: RelayEventHandler<E>) =>
         void handlers.push([event, { pluginId: plugin.id, run: handler as Handler["run"] }]),
       storage: chromeStore(`plugin:${plugin.id}`),
-      fetch: this.#deps.fetch,
     };
     try {
       if (!PLUGIN_ID.test(plugin.id)) {

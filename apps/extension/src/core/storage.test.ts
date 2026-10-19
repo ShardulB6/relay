@@ -14,16 +14,19 @@ test("settings written in one side panel reach another", async () => {
 
   const changed = vi.fn();
   second.sub(settingsAtom, changed);
-  const write = first.set(updateSettingsAtom, { useProxy: true });
+  const write = first.set(updateSettingsAtom, { disabledPlugins: ["notes"] });
   // The writer sees its change at once, before storage has it.
-  expect(first.get(settingsAtom).useProxy).toBe(true);
+  expect(first.get(settingsAtom).disabledPlugins).toEqual(["notes"]);
   await write;
-  expect(second.get(settingsAtom)).toMatchObject({ useProxy: true, thinkingLevel: "high" });
+  expect(second.get(settingsAtom)).toMatchObject({
+    disabledPlugins: ["notes"],
+    thinkingLevel: "high",
+  });
   expect(changed).toHaveBeenCalled();
 
   unwatch();
-  await first.set(updateSettingsAtom, { useProxy: false });
-  expect(second.get(settingsAtom).useProxy).toBe(true);
+  await first.set(updateSettingsAtom, { disabledPlugins: [] });
+  expect(second.get(settingsAtom).disabledPlugins).toEqual(["notes"]);
 });
 
 test("namespaced stores list and watch only their own keys", async () => {
