@@ -27,10 +27,10 @@ An AI agent in your browser's sidebar, built to be extended. Relay follows the d
 
 ## Layout
 
-| Path                     | What                                                                                      |
-| ------------------------ | ----------------------------------------------------------------------------------------- |
-| `apps/extension`         | The MV3 extension: side panel (React with shadcn/ui), built-in plugins. Vite+ with CRXJS. |
-| `apps/extension/plugins` | Your plugins. See [plugins/README.md](apps/extension/plugins/README.md).                  |
+| Path                         | What                                                                                       |
+| ---------------------------- | ------------------------------------------------------------------------------------------ |
+| `apps/extension`             | The MV3 extension: side panel (React with shadcn/ui). Vite+ with CRXJS.                    |
+| `apps/extension/src/plugins` | The plugins, bundled at build time. See [README.md](apps/extension/src/plugins/README.md). |
 
 ## Getting started
 
