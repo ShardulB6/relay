@@ -65,6 +65,12 @@ artifact from the workflow run (retained for 30 days), unzip it, then use **Load
 `chrome://extensions` and select the folder containing `manifest.json`. The manual workflow
 becomes available after it is merged into `main`.
 
+To publish a release, open **Actions → Create release → Run workflow** on `main` and enter a
+version such as `0.2.0`. It sets that version in `apps/extension/package.json`, commits it to
+`main`, tags `v0.2.0`, and publishes a GitHub release with the built extension ZIP attached and
+the pull requests merged since the previous release listed in its notes. Pushing a `v*` tag
+yourself does the same, as long as it matches the version in `package.json`.
+
 ## Providers
 
 Credentials are stored in the extension's local storage, per browser profile.
