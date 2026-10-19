@@ -1,45 +1,62 @@
 name: Release
 
-# Builds the extension for a version tag and publishes it as a GitHub release.
-# Tags pushed by "Create release" use GITHUB_TOKEN, which does not trigger `push` events,
-# so that workflow calls this one directly instead.
+# Releases are immutable once published, so this builds before pushing anything and
+# attaches the extension to a draft before publishing it.
 on:
-  push:
-    tags: ["v*"]
-  workflow_call:
+  workflow_dispatch:
     inputs:
-      tag:
-        description: Version tag to release, for example v0.2.0
+      version:
+        description: Version to release, for example 0.2.0
         required: true
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release
 
 jobs:
   release:
     name: Build and publish extension
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
+    permissions:
+      contents: write
     steps:
-      - name: Check out tag
+      - name: Check out main
         uses: actions/checkout@v6
         with:
-          ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
 
-      - name: Check tag matches extension version
+      - name: Check version
+        env:
+          INPUT: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(node -p "require('./apps/extension/package.json').version")
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::Tag $TAG does not match apps/extension/package.json version $version"
+          version="${INPUT#v}"
+          # Chrome extension versions are dot-separated integers only.
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version: $INPUT"
             exit 1
           fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" --silent 2> /dev/null; then
+            echo "::error::Tag v$version already exists"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+
+      - name: Set extension version
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = "apps/extension/package.json";
+            const pkg = JSON.parse(fs.readFileSync(path, "utf8"));
+            pkg.version = process.argv[1];
+            fs.writeFileSync(path, JSON.stringify(pkg, null, 2) + "\n");
+          ' "$VERSION"
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v6
@@ -62,9 +79,23 @@ jobs:
           cd apps/extension/dist
           zip -qr "$GITHUB_WORKSPACE/relay-extension-$TAG.zip" .
 
+      - name: Commit version and push tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Releasing the version already in package.json (such as the first release) only tags.
+          if ! git diff --quiet; then
+            git commit -am "Release $TAG"
+          fi
+          git tag -a "$TAG" -m "Relay $TAG"
+          git push --atomic "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" HEAD:main "$TAG"
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$TAG" "relay-extension-$TAG.zip"
-          --repo "$GITHUB_REPOSITORY" --title "Relay $TAG" --generate-notes --verify-tag
+        run: |
+          gh release create "$TAG" "relay-extension-$TAG.zip" --draft --verify-tag \
+            --title "Relay $TAG" --generate-notes
+          gh release edit "$TAG" --draft=false
