@@ -26,7 +26,6 @@ import type { Store } from "jotai";
 
 import { Emitter } from "./events.ts";
 import type { PluginHost } from "./host.ts";
-import type { SessionAPI } from "./plugin.ts";
 import { settingsAtom, updateSettingsAtom } from "./settings.ts";
 
 const BASE_PROMPT = `You are Relay, an AI agent that lives in the sidebar of the user's own web browser.
@@ -100,7 +99,7 @@ export interface SessionDependencies {
  * The conversation the side panel shows. pi-durable stores and runs it: every message and tool call
  * is committed before it shows, and a run the panel closed during continues when it reopens.
  */
-export class AgentSession implements SessionAPI {
+export class AgentSession {
   /** Fires whenever something the UI shows may have changed. */
   readonly onChange = new Emitter();
   /** A failure that never reached the conversation (e.g. no model configured). */
@@ -148,18 +147,19 @@ export class AgentSession implements SessionAPI {
 
   /** Open the last conversation and continue whatever it was doing when the panel closed. */
   async start(): Promise<void> {
-    const { harness, host } = this.#deps;
+    const { harness } = this.#deps;
     const id = await conversationItem.getValue();
     const stored = id === null ? undefined : await harness.conversation(id, context);
     await this.#show(stored ?? (await harness.root(context)));
     harness.resume();
-    await host.conversationStart("startup");
   }
 
+  /**
+   * Send a user message; resolves once it is stored, not when it is answered. Steers the agent if
+   * it is already running.
+   */
   async prompt(text: string, images: ImageContent[] = []): Promise<void> {
-    const { host } = this.#deps;
-    const input = await host.input(text);
-    if (input.handled || (!input.text.trim() && images.length === 0)) return;
+    if (!text.trim() && images.length === 0) return;
 
     this.error = undefined;
     // The message is for the conversation shown now. If the user starts another one while it is
@@ -173,15 +173,15 @@ export class AgentSession implements SessionAPI {
       await this.#configure(model);
       const ambient = [
         `Current time: ${new Date().toString()}`,
-        ...(await host.beforeAgentStart(input.text)),
+        ...(await this.#deps.host.beforeAgentStart(text)),
       ];
       if (!current()) return;
       await conversation.submit(
         {
           type: "input",
-          content: userContent(ambient, input.text, images),
+          content: userContent(ambient, text, images),
           whenBusy: "steer",
-          entry: { kind: USER_ENTRY, data: { text: input.text } satisfies UserEntryData },
+          entry: { kind: USER_ENTRY, data: { text } satisfies UserEntryData },
         },
         context,
       );
@@ -197,7 +197,7 @@ export class AgentSession implements SessionAPI {
   }
 
   async reset(): Promise<void> {
-    const { harness, host } = this.#deps;
+    const { harness } = this.#deps;
     await this.#open().abort(context);
     const conversation = await harness.createConversation(
       { ownership: { kind: "ownerless" } },
@@ -206,7 +206,6 @@ export class AgentSession implements SessionAPI {
     await conversationItem.setValue(conversation.id);
     this.error = undefined;
     await this.#show(conversation);
-    await host.conversationStart("new");
   }
 
   async setModel(provider: string, id: string): Promise<void> {

@@ -1,127 +1,90 @@
 # Relay plugins
 
-Every folder here with an `index.ts` (or `index.tsx`) that default-exports a plugin is bundled into
-the extension.
-Add a folder, rebuild (`vp build`, or keep `vp dev` running), and reload the extension.
+A plugin gives the agent tools. Every folder here with an `index.ts` that default-exports a plugin
+is bundled into the extension. Add a folder, rebuild (`vp build`, or keep `vp dev` running), and
+reload the extension. Plugins can be turned off in settings.
 
 ```ts
-// plugins/hello/index.ts
-import { definePlugin } from "@relay/sdk";
+// plugins/weather/index.ts
+import { definePlugin, defineTool, Type } from "@relay/sdk";
 
 export default definePlugin({
-  id: "hello",
-  name: "Hello",
+  id: "weather",
+  name: "Weather",
   setup(relay) {
-    relay.registerCommand("hello", {
-      description: "Say hello",
-      handler: () => relay.ui.notify("Hello!"),
-    });
-  },
-});
-```
-
-The built-in browser control is a plugin too, written against this same API. It lives in
-`src/plugins/browser/` and is a good reference. Model providers are part of the core; plugins
-cannot add them.
-
-The agent runs on [pi-durable](https://www.npmjs.com/package/@earendil-works/pi-durable), which
-stores every conversation in SQLite in the extension's private file system. What the model sees and
-what it can call (tools, system prompt sections, hooks on tool calls) are pi-durable
-**extensions**, which a plugin installs with `relay.registerExtension`.
-
-## What a plugin can do
-
-| Call                                     | Purpose                                                                    |
-| ---------------------------------------- | -------------------------------------------------------------------------- |
-| `relay.on(event, handler)`               | React to agent events, or change behavior through hooks (below).           |
-| `relay.registerExtension(extension)`     | Add tools, system prompt sections and tool hooks (pi-durable extension).   |
-| `relay.registerCommand(name, command)`   | Add a `/name` command to the composer.                                     |
-| `relay.registerToolView(toolName, view)` | Control how a tool call looks in the transcript.                           |
-| `relay.registerSettingsSection(section)` | Add a section to the settings view.                                        |
-| `relay.session`                          | `prompt()`, `abort()`, `reset()`, `setModel()`, `conversationId`, `model`. |
-| `relay.storage`                          | Storage private to the plugin: `get`, `set`, `delete`, `keys`, `watch`.    |
-| `relay.ui`                               | `notify()`, `openSettings()`, `refresh()`.                                 |
-| `relay.fetch`                            | `fetch` that goes through the Relay Proxy app when the proxy is on.        |
-| `relay.models`                           | The pi-ai model collection (providers, models, auth), read-only.           |
-
-## Extensions
-
-`@relay/sdk` re-exports pi-durable's `defineExtension`, `defineTool`, `section` and `hook`, and
-TypeBox's `Type` for tool schemas. An extension applies to every conversation from the next model
-request on.
-
-```ts
-import { defineExtension, defineTool, hook, section, ToolTask, Type } from "@relay/sdk";
-
-relay.registerExtension(
-  defineExtension({
-    name: "weather",
-    sections: [section("weather", () => "Use the weather tool for forecasts.")],
-    tools: [
+    relay.registerTool(
       defineTool({
         name: "weather",
         description: "The forecast for a city.",
         parameters: Type.Object({ city: Type.String() }),
-        execute: async ({ city }) => ({
-          output: [{ type: "text", text: await forecast(city) }],
-        }),
+        execute: async ({ city }) => {
+          const response = await relay.fetch(
+            `https://wttr.in/${encodeURIComponent(city)}?format=3`,
+          );
+          if (!response.ok) throw new Error(`No forecast for ${city}`);
+          return response.text();
+        },
       }),
-    ],
-  }),
-);
-```
-
-A tool is offered to the model directly unless it sets `callers: ["tools"]`; then only scripts
-call it (see [Tools](#tools)).
-
-Hooks run inside the agent. A `beforeTool` hook can refuse a call:
-
-```ts
-// Refuse scripts while the active tab is a banking site.
-hook(ToolTask, {
-  beforeTool: async (call) => {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (call.name === "codemode" && tab?.url?.includes("mybank.example")) {
-      return { block: "Scripts are not allowed on this site." };
-    }
+    );
   },
 });
 ```
 
-## Events
+A plugin's `id` is lowercase letters, digits, `-` and `_`, starting with a letter, and unique.
+A plugin that breaks this, throws in `setup`, or registers two tools with the same name is
+reported in settings and installs nothing; the other plugins still load.
 
-Handlers for these events may return a value:
+Browser control is a plugin too, written against this same API; it lives in
+`src/plugins/browser/`. The core is the agent with its code mode, model providers, settings and
+the chat view.
 
-| Event                | Return                            | Effect                                            |
-| -------------------- | --------------------------------- | ------------------------------------------------- |
-| `input`              | `{ text }` or `{ handled: true }` | Rewrite or consume what the user typed.           |
-| `before_agent_start` | `{ context }`                     | Give the model extra information for this prompt. |
+## What a plugin can do
 
-`conversation_start` (`reason: "startup" | "new"`) notifies when the side panel opens a
-conversation. pi-durable's agent events of the open conversation notify too: `run_start`,
-`run_end`, `turn_start`, `turn_end`, `message_start`, `message_update`, `message_end`,
-`tool_execution_start`, `tool_execution_update`, `tool_execution_end` and others. They are
-delivered after they are stored, so a run that continues after the panel reopens notifies again.
+| Call                                 | Purpose                                                                 |
+| ------------------------------------ | ----------------------------------------------------------------------- |
+| `relay.registerTool(tool)`           | Give the agent a tool.                                                  |
+| `relay.registerPromptSection(text)`  | Add guidance to the system prompt, after the core's.                    |
+| `relay.registerSettingsPage(render)` | Give the plugin a settings page (below).                                |
+| `relay.on(event, handler)`           | Handle `before_agent_start` or `run_end` (below).                       |
+| `relay.storage`                      | Storage private to the plugin: `get`, `set`, `delete`, `keys`, `watch`. |
+| `relay.fetch`                        | `fetch` that goes through the Relay Proxy app when the proxy is on.     |
 
-## UI
+## Tools
 
-The side panel is React with [shadcn/ui](https://ui.shadcn.com) components (Base UI, Tailwind).
-A tool view or a settings section returns a React node, so name the file `index.tsx`:
+A tool is a function. `execute` gets the arguments, validated against `parameters` (a TypeBox
+schema), and an abort `signal`. It returns the result, and throws to fail: the agent sees the
+error's message.
+
+- A string reaches the model as text, an image block (`{ type: "image", data, mimeType }`) as an
+  image, and any other value as JSON.
+- `callers` says who may call the tool: `"model"` directly, `"scripts"` the model writes, or both
+  (the default). Scripts get the returned value itself; give its type as `returns` so the model
+  knows what it gets back.
+
+The model mostly works by writing scripts for the core's `codemode` tool, which call tools as
+`await tools.<name>(args)`. A tool that is only useful in combination with others, like the
+browser's `page_click`, should be `callers: ["scripts"]`, so one script can chain many calls.
+
+## Settings
+
+A plugin that keeps something for the user, like saved scripts, should let them see and manage
+it. `registerSettingsPage(render)` gives the plugin a settings page, opened from a settings button
+next to its toggle in the plugin list; a plugin without one has no button. `render` returns React
+and is rendered as a component, so it can use hooks. Relay's UI components are in
+`@/components/ui/*`. A page that throws shows an error in its place.
 
 ```tsx
-import { Badge } from "@/components/ui/badge";
-
-relay.registerToolView("lookup", {
-  label: "Look up",
-  render: ({ isRunning }) => (
-    <Badge variant="secondary">{isRunning ? "Looking up…" : "Done"}</Badge>
-  ),
-});
+relay.registerSettingsPage(() => <p className="text-sm">Forecasts come from wttr.in.</p>);
 ```
 
-`render` is called while the transcript renders. Return an element of your own component
-(`<Lookup {...context} />`) if you need hooks. The components already installed are in
-`src/components/ui`; add another with `pnpm dlx shadcn@latest add <name>` from `apps/extension`.
+## Events
+
+| Event                | Handler returns | Effect                                                |
+| -------------------- | --------------- | ----------------------------------------------------- |
+| `before_agent_start` | `{ context }`   | Tell the model something with the message being sent. |
+| `run_end`            | nothing         | The agent finished working on the user's messages.    |
+
+A handler that throws is reported to the user and does not stop the others.
 
 ## Background
 
@@ -131,11 +94,11 @@ the plugin is enabled, so check `relay.enabled()` before acting. Add `chrome.*` 
 synchronously inside `setup`, so the event that woke the worker reaches them.
 
 ```ts
-// plugins/hello/background.ts
+// plugins/weather/background.ts
 import { defineBackgroundPlugin } from "@relay/sdk";
 
 export default defineBackgroundPlugin({
-  id: "hello",
+  id: "weather",
   setup(relay) {
     chrome.tabs.onCreated.addListener(async () => {
       if (!(await relay.enabled())) return;
@@ -147,10 +110,3 @@ export default defineBackgroundPlugin({
 
 The background half gets `relay.enabled()` and the same `relay.storage` as the side-panel half.
 Use storage to share state between them.
-
-## Tools
-
-Relay is code-mode first: the model gets one tool, `codemode`, and writes scripts that call
-`tools.page_*` and `tools.tabs_*`. Any tool with `callers: ["tools"]` is callable from scripts;
-one with a `structuredOutputSchema` returns its `structuredOutput` to the script, and one without
-returns its text output. Tools may return text or images.

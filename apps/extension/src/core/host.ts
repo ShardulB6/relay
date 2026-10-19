@@ -1,28 +1,31 @@
-import type { Models } from "@earendil-works/pi-ai";
-import type { AgentEvent, Registry } from "@earendil-works/pi-durable";
+import {
+  defineExtension,
+  section,
+  type AgentEvent,
+  type Registry,
+} from "@earendil-works/pi-durable";
 
 import type {
-  Command,
-  HookEventMap,
-  HookResultMap,
   RelayAPI,
+  RelayEventHandler,
   RelayEventName,
+  RelayEvents,
   RelayPlugin,
-  SessionAPI,
-  SettingsSection,
-  ToolView,
-  UiAPI,
+  SettingsPage,
+  Tool,
 } from "./plugin.ts";
 import { chromeStore } from "./storage.ts";
+import { toPiTool } from "./tools.ts";
+
+/** Plugin ids name the plugin's pi extension and prompt sections, so they follow pi's key rules. */
+const PLUGIN_ID = /^[a-z][a-z0-9_-]*$/;
 
 export interface HostDependencies {
-  /** Where plugins' pi-durable extensions are installed. */
+  /** Where plugins' tools and prompt sections are installed. */
   registry: Registry;
-  models: Models;
   fetch: typeof fetch;
-  ui: UiAPI;
-  /** Resolved lazily: the session is created after the host. */
-  session: () => SessionAPI;
+  /** Report a plugin failure to the user. */
+  notify(message: string): void;
 }
 
 export interface LoadedPlugin {
@@ -30,6 +33,7 @@ export interface LoadedPlugin {
   enabled: boolean;
   /** Set when `setup` threw. */
   error?: string;
+  settings?: SettingsPage;
 }
 
 interface Handler {
@@ -38,12 +42,9 @@ interface Handler {
   run: (event: never) => unknown;
 }
 
-/** Loads plugins and holds everything they register. */
+/** Loads plugins, installs what they register, and runs their event handlers. */
 export class PluginHost {
   readonly plugins: LoadedPlugin[] = [];
-  readonly commands = new Map<string, Command>();
-  readonly toolViews = new Map<string, ToolView>();
-  readonly settingsSections: SettingsSection[] = [];
   #handlers = new Map<RelayEventName, Handler[]>();
   #deps: HostDependencies;
 
@@ -55,82 +56,91 @@ export class PluginHost {
     for (const plugin of plugins) {
       const loaded: LoadedPlugin = { plugin, enabled: !disabled.includes(plugin.id) };
       this.plugins.push(loaded);
-      if (!loaded.enabled) continue;
-      try {
-        await plugin.setup(this.#apiFor(plugin));
-      } catch (error) {
-        loaded.error = error instanceof Error ? error.message : String(error);
-        console.error(`[relay] plugin "${plugin.id}" failed to load`, error);
-      }
+      if (loaded.enabled) await this.#setup(loaded);
     }
   }
 
-  #apiFor(plugin: RelayPlugin): RelayAPI {
-    const deps = this.#deps;
-    return {
-      on: (event, handler) => {
-        const handlers = this.#handlers.get(event) ?? [];
-        handlers.push({ pluginId: plugin.id, run: handler as Handler["run"] });
-        this.#handlers.set(event, handlers);
+  /** Run a plugin's setup; what it registered takes effect only if all of it can be installed. */
+  async #setup(loaded: LoadedPlugin) {
+    const { plugin } = loaded;
+    const tools: Tool[] = [];
+    const prompts: string[] = [];
+    let settings: SettingsPage | undefined;
+    const handlers: [RelayEventName, Handler][] = [];
+    const api: RelayAPI = {
+      registerTool: (tool) => void tools.push(tool as unknown as Tool),
+      registerPromptSection: (text) => void prompts.push(text),
+      registerSettingsPage: (render) => {
+        if (settings) throw new Error("A plugin has at most one settings page.");
+        settings = render;
       },
-      registerExtension: (extension) => deps.registry.install(extension),
-      registerCommand: (name, command) => void this.commands.set(name.replace(/^\//, ""), command),
-      registerToolView: (toolName, view) => void this.toolViews.set(toolName, view),
-      registerSettingsSection: (section) => void this.settingsSections.push(section),
-      get session() {
-        return deps.session();
-      },
-      ui: deps.ui,
-      models: deps.models,
+      on: <E extends RelayEventName>(event: E, handler: RelayEventHandler<E>) =>
+        void handlers.push([event, { pluginId: plugin.id, run: handler as Handler["run"] }]),
       storage: chromeStore(`plugin:${plugin.id}`),
-      fetch: deps.fetch,
+      fetch: this.#deps.fetch,
     };
+    try {
+      if (!PLUGIN_ID.test(plugin.id)) {
+        throw new Error(
+          `Invalid plugin id "${plugin.id}": use lowercase letters, digits, "-" and "_", starting with a letter.`,
+        );
+      }
+      // Installing an extension under a taken name would replace the other plugin's.
+      if (this.plugins.some((other) => other !== loaded && other.plugin.id === plugin.id)) {
+        throw new Error(`Another plugin already has the id "${plugin.id}".`);
+      }
+      await plugin.setup(api);
+      // Installation is all or nothing, and throws on, e.g., two tools with the same name.
+      this.#deps.registry.install(
+        defineExtension({
+          name: plugin.id,
+          tools: tools.map(toPiTool),
+          sections: prompts.map((text, index) =>
+            section(`${plugin.id}-${index}`, () => text, { tag: false }),
+          ),
+        }),
+      );
+    } catch (error) {
+      loaded.error = error instanceof Error ? error.message : String(error);
+      console.error(`[relay] plugin "${plugin.id}" failed to load`, error);
+      return;
+    }
+    if (settings) loaded.settings = settings;
+    for (const [event, handler] of handlers) {
+      this.#handlers.set(event, [...(this.#handlers.get(event) ?? []), handler]);
+    }
   }
 
-  /** Run every handler for an event in registration order; a failing plugin never stops the rest. */
-  async #run<R>(name: RelayEventName, event: unknown, onResult?: (result: R) => boolean | void) {
+  /** Run every handler for an event in load order; a failing plugin never stops the rest. */
+  async #run<E extends RelayEventName>(
+    name: E,
+    event: RelayEvents[E]["event"],
+    onResult?: (result: RelayEvents[E]["result"]) => void,
+  ) {
     for (const handler of this.#handlers.get(name) ?? []) {
       try {
-        const result = (await handler.run(event as never)) as R | undefined;
-        if (result !== undefined && onResult?.(result)) return;
+        const result = (await handler.run(event as never)) as RelayEvents[E]["result"] | undefined;
+        if (result !== undefined) onResult?.(result);
       } catch (error) {
         console.error(`[relay] plugin "${handler.pluginId}" failed handling ${name}`, error);
-        this.#deps.ui.notify(
+        this.#deps.notify(
           `Plugin "${handler.pluginId}" failed handling ${name}: ${error instanceof Error ? error.message : String(error)}`,
-          "error",
         );
       }
     }
   }
 
-  /** Forward an agent event to subscribers. */
-  notify(event: AgentEvent): Promise<void> {
-    return this.#run(event.type, event);
+  /** Pass on the agent events plugins can handle. */
+  async notify(event: AgentEvent): Promise<void> {
+    if (event.type === "run_end") await this.#run("run_end", {});
   }
 
-  conversationStart(reason: HookEventMap["conversation_start"]["reason"]): Promise<void> {
-    return this.#run("conversation_start", { reason });
-  }
-
-  async input(text: string): Promise<{ text: string; handled: boolean }> {
-    let handled = false;
-    await this.#run<HookResultMap["input"]>("input", { text }, (result) => {
-      if (result.text !== undefined) text = result.text;
-      handled = result.handled === true;
-      return handled;
-    });
-    return { text, handled };
-  }
-
+  /** Context plugins add to a message before it is sent. */
   async beforeAgentStart(prompt: string): Promise<string[]> {
     const context: string[] = [];
-    await this.#run<HookResultMap["before_agent_start"]>(
-      "before_agent_start",
-      { prompt },
-      (result) => {
-        if (result.context) context.push(result.context);
-      },
-    );
+    await this.#run("before_agent_start", { prompt }, (result) => {
+      if (result?.context) context.push(result.context);
+    });
     return context;
   }
 }

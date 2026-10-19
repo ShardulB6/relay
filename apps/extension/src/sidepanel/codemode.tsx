@@ -1,4 +1,5 @@
-import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
+import type { NestedToolSlot } from "@earendil-works/pi-durable";
 import type { CodemodeToolDetails } from "@earendil-works/pi-durable/codemode";
 import { useState } from "react";
 
@@ -13,7 +14,16 @@ import {
 } from "@/components/ui/attachment";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
-import type { ToolRenderContext, ToolView } from "../../core/plugin.ts";
+/** A `codemode` call as the transcript has it. */
+export interface CodemodeCallProps {
+  args: unknown;
+  /** Absent while the script runs. */
+  result?: { content: (TextContent | ImageContent)[]; details?: unknown };
+  /** While running: output the script has reported so far. */
+  output?: string;
+  /** While running: the tool calls the script is making. */
+  nested: readonly NestedToolSlot[];
+}
 
 /** A screenshot the script showed: a thumbnail that opens the full image. */
 function Screenshot({ image, title }: { image: ImageContent; title: string }) {
@@ -44,8 +54,8 @@ function Screenshot({ image, title }: { image: ImageContent; title: string }) {
 
 const STATUS_MARK = { running: "…", ok: "✓", error: "✗", cancelled: "–" } as const;
 
-/** The browser calls the script made: live while it runs, from its details once it is done. */
-function calls({ result, nested }: ToolRenderContext): string {
+/** The tool calls the script made: live while it runs, from its details once it is done. */
+function calls({ result, nested }: CodemodeCallProps): string {
   const done = (result?.details as CodemodeToolDetails | undefined)?.calls;
   const lines = done
     ? done.map(
@@ -59,7 +69,8 @@ function calls({ result, nested }: ToolRenderContext): string {
   return lines.join("\n");
 }
 
-function CodemodeCall(context: ToolRenderContext) {
+/** The script, the calls it made, its output and the images it showed. */
+export function CodemodeCall(context: CodemodeCallProps) {
   const { code = "" } = (context.args ?? {}) as { code?: string };
   const content = context.result?.content ?? [];
   const output = context.result
@@ -86,9 +97,3 @@ function CodemodeCall(context: ToolRenderContext) {
     </>
   );
 }
-
-/** How a `codemode` call looks in the transcript: the script, its calls, output and screenshots. */
-export const codemodeView: ToolView = {
-  label: "Run script",
-  render: (context) => <CodemodeCall {...context} />,
-};

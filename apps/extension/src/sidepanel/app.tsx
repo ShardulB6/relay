@@ -47,7 +47,6 @@ import {
   InputGroupButton,
   InputGroupTextarea,
 } from "@/components/ui/input-group";
-import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item";
 import {
   Select,
   SelectContent,
@@ -312,13 +311,9 @@ function Composer({
   images: ImageContent[];
   setImages: Dispatch<SetStateAction<ImageContent[]>>;
 }) {
-  const { host, session, ui } = app;
+  const { session, ui } = app;
   const fileInput = useRef<HTMLInputElement>(null);
   const supportsImages = acceptsImages(session.model);
-
-  const prefix = /^\/(\S*)$/.exec(draft)?.[1];
-  const commands =
-    prefix === undefined ? [] : [...host.commands].filter(([name]) => name.startsWith(prefix));
 
   const canSend = (draft.trim() || images.length > 0) && (images.length === 0 || supportsImages);
 
@@ -355,19 +350,6 @@ function Composer({
   const submit = async () => {
     const text = draft.trim();
     if (!canSend) return;
-
-    const command = /^\/(\S+)\s*([\s\S]*)$/.exec(text);
-    const handler = command && host.commands.get(command[1]!);
-    if (handler) {
-      // Commands take text only; attached images stay for the next message.
-      setDraft("");
-      try {
-        await handler.handler(command[2] ?? "");
-      } catch (error) {
-        ui.notify(error instanceof Error ? error.message : String(error), "error");
-      }
-      return;
-    }
     setDraft("");
     setImages([]);
     await session.prompt(text, images);
@@ -382,23 +364,6 @@ function Composer({
 
   return (
     <div className="flex flex-col gap-2 p-2 pt-0">
-      {commands.length > 0 ? (
-        <ItemGroup className="gap-0! rounded-lg border p-1">
-          {commands.map(([name, command]) => (
-            <Item
-              key={name}
-              size="xs"
-              render={<button type="button" onClick={() => setDraft(`/${name} `)} />}
-              className="cursor-pointer text-left hover:bg-muted"
-            >
-              <ItemContent>
-                <ItemTitle className="font-mono">/{name}</ItemTitle>
-                <ItemDescription>{command.description}</ItemDescription>
-              </ItemContent>
-            </Item>
-          ))}
-        </ItemGroup>
-      ) : null}
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -421,13 +386,7 @@ function Composer({
             aria-label="Message"
             rows={2}
             className="max-h-40"
-            placeholder={
-              session.isRunning
-                ? "Send a message to steer the agent…"
-                : host.commands.size > 0
-                  ? "Ask Relay, or type / for commands"
-                  : "Ask Relay"
-            }
+            placeholder={session.isRunning ? "Send a message to steer the agent…" : "Ask Relay"}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={onKeyDown}
@@ -566,8 +525,6 @@ export function App({ app }: { app: RelayApp }) {
     const subscriptions = [
       app.session.onChange.on(rerender),
       app.proxy.onStatus.on(rerender),
-      app.ui.onRefresh.on(rerender),
-      app.ui.onOpenSettings.on(() => setView("settings")),
       app.ui.onNotice.on(({ message, level }) =>
         level === "error" ? toast.error(message) : toast(message),
       ),

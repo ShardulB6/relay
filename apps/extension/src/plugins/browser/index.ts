@@ -1,23 +1,17 @@
-import { InlineCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
-import { defineExtension, section } from "@earendil-works/pi-durable";
-import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
-import quickjsUrl from "quickjs-wasi/quickjs.wasm?url";
-
 import { definePlugin } from "../../core/plugin.ts";
 import { LIFELINE_PORT } from "./background.ts";
 import { BROWSER_PROMPT } from "./prompt.ts";
 import { AttachedTabs } from "./tabs.ts";
-import { BROWSER_NAMESPACES, browserTools } from "./tools.ts";
-import { codemodeView } from "./view.tsx";
+import { browserTools } from "./tools.ts";
 
 /**
- * Code-mode browser control: instead of one tool per action, the model writes a script that calls
- * browser tools. pi's code mode runs it in a QuickJS sandbox and resumes it after a restart.
+ * Browser control through scripts: instead of one model turn per action, the model writes a
+ * script (pi's code mode, in the core) that calls these tools.
  */
 export default definePlugin({
   id: "browser",
   name: "Browser scripting",
-  description: "Lets the agent control tabs by writing scripts (the codemode tool).",
+  description: "Lets the agent read and control your tabs from its scripts.",
   setup(relay) {
     // If the side panel closes mid-run, nothing in this page gets to detach the debugger, so
     // the service worker is told which tabs are attached and detaches them when the port drops.
@@ -45,23 +39,8 @@ export default definePlugin({
     });
     window.addEventListener("pagehide", () => tabs.detachAll());
 
-    relay.registerExtension(
-      defineExtension({
-        name: "browser",
-        tools: browserTools(tabs),
-        sections: [section("browser", () => BROWSER_PROMPT, { tag: false })],
-      }),
-    );
-    relay.registerExtension(
-      createCodemodeExtension({
-        sandbox: new InlineCodemodeSandbox({
-          wasm: WebAssembly.compileStreaming(fetch(quickjsUrl)),
-        }),
-        namespaces: BROWSER_NAMESPACES,
-        models: false,
-      }),
-    );
-    relay.registerToolView("codemode", codemodeView);
+    for (const tool of browserTools(tabs)) relay.registerTool(tool);
+    relay.registerPromptSection(BROWSER_PROMPT);
 
     relay.on("before_agent_start", async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

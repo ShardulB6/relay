@@ -1,57 +1,17 @@
-import type { JsonValue } from "@earendil-works/chord";
-import { Type, type ImageContent, type Static, type TSchema } from "@earendil-works/pi-ai";
-import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
+import { Type, type ImageContent, type TSchema } from "@earendil-works/pi-ai";
 import type {
   ElementHandle,
   KeyInput,
   Page,
 } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 
+import { defineTool, type Tool } from "../../core/plugin.ts";
 import { resolveRefInPage, snapshotInPage } from "./snapshot.ts";
 import { tabInfo, type AttachedTabs } from "./tabs.ts";
 
-/**
- * A tool that only scripts call (`tools.<name>(args)` in code mode), so the model is never offered
- * it directly. With `returns`, the script gets `run`'s value, which must match it; without, the
- * text `run` returns, or `""`.
- */
-function scriptTool<P extends TSchema>({
-  returns,
-  run,
-  ...tool
-}: {
-  name: string;
-  description: string;
-  parameters: P;
-  returns?: TSchema;
-  run: (args: Static<P>, signal: AbortSignal) => Promise<unknown>;
-}): ToolRegistration {
-  return defineTool({
-    ...tool,
-    callers: ["tools"],
-    ...(returns ? { structuredOutputSchema: returns } : {}),
-    async execute(args, _api, context) {
-      const signal = context.abortSignal ?? NEVER_ABORTED;
-      const value = await abortable(run(args, signal), signal);
-      if (returns) return { structuredOutput: (value ?? null) as JsonValue };
-      return typeof value === "string" ? { output: [{ type: "text", text: value }] } : {};
-    },
-  }) as ToolRegistration;
-}
-
-const NEVER_ABORTED = new AbortController().signal;
-
-/**
- * Settle as `work` does, or reject as soon as `signal` aborts: pi waits for a running tool before
- * an abort completes, so Stop must not wait on the page.
- */
-function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-  });
+/** A browser tool: only scripts call it, so one script can chain many browser actions. */
+function scriptTool<P extends TSchema>(tool: Omit<Tool<P>, "callers">): Tool<P> {
+  return defineTool({ ...tool, callers: ["scripts"] });
 }
 
 /**
@@ -160,33 +120,22 @@ async function act<T>(
   }
 }
 
-/** Namespaces of the browser tools, as the code mode prompt section groups them. */
-export const BROWSER_NAMESPACES = [
-  { name: "tabs", prefix: "tabs_", description: "The user's browser tabs." },
-  {
-    name: "page",
-    prefix: "page_",
-    description:
-      "Read and drive a tab. Every tool takes an optional tabId and defaults to the active tab. Elements are targeted by a ref from page_snapshot() or a CSS selector.",
-  },
-];
-
 /** The tools scripts use to inspect and control the user's tabs. */
-export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
+export function browserTools(tabs: AttachedTabs): Tool[] {
   return [
     scriptTool({
       name: "tabs_list",
       description: "All open tabs.",
       parameters: Type.Object({}),
       returns: Type.Array(Tab),
-      run: async () => (await chrome.tabs.query({})).map(tabInfo),
+      execute: async () => (await chrome.tabs.query({})).map(tabInfo),
     }),
     scriptTool({
       name: "tabs_current",
       description: "The tab the user is looking at.",
       parameters: Type.Object({}),
       returns: Type.Union([Tab, Type.Null()]),
-      run: async () => {
+      execute: async () => {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         return tab ? tabInfo(tab) : null;
       },
@@ -196,7 +145,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
       description: "Open a new tab and wait for it to load. Pass its id as tabId to page tools.",
       parameters: Type.Object({ url: Type.String(), active: Type.Optional(Type.Boolean()) }),
       returns: Tab,
-      run: async ({ url, active = true }) => {
+      execute: async ({ url, active = true }) => {
         assertControllable(url);
         const tab = await chrome.tabs.create({ url: "about:blank", active });
         if (tab.id === undefined) throw new Error("Chrome did not return the new tab");
@@ -208,7 +157,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
       name: "tabs_activate",
       description: "Bring a tab to the front.",
       parameters: Type.Object({ tabId: Type.Integer() }),
-      run: async ({ tabId }) => {
+      execute: async ({ tabId }) => {
         const tab = await chrome.tabs.update(tabId, { active: true });
         if (tab) await chrome.windows.update(tab.windowId, { focused: true });
       },
@@ -217,7 +166,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
       name: "tabs_close",
       description: "Close a tab.",
       parameters: Type.Object({ tabId: Type.Integer() }),
-      run: ({ tabId }) => chrome.tabs.remove(tabId),
+      execute: ({ tabId }) => chrome.tabs.remove(tabId),
     }),
 
     scriptTool({
@@ -232,7 +181,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
         maxChars: Type.Optional(Type.Integer({ description: "Default 12000." })),
         tabId: TabId,
       }),
-      run: async ({ tabId, ...options }) =>
+      execute: async ({ tabId, ...options }) =>
         (await page(tabs, tabId)).evaluate(snapshotInPage, options),
     }),
     scriptTool({
@@ -240,7 +189,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
       description: "Navigate and wait for the page to load.",
       parameters: Type.Object({ url: Type.String(), tabId: TabId }),
       returns: Type.Object({ url: Type.String(), title: Type.String() }),
-      run: async ({ url, tabId }) => {
+      execute: async ({ url, tabId }) => {
         assertControllable(url);
         const target = await page(tabs, tabId);
         await target.goto(url);
@@ -251,26 +200,26 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
       name: "page_click",
       description: "Click an element.",
       parameters: Type.Object({ ...Target, navigation: Navigation }),
-      run: (input) => act(tabs, input, (handle) => handle.click()),
+      execute: (input) => act(tabs, input, (handle) => handle.click()),
     }),
     scriptTool({
       name: "page_fill",
       description: "Replace the value of a text field, select, or contenteditable element.",
       parameters: Type.Object({ ...Target, text: Type.String() }),
-      run: (input) => act(tabs, input, (handle) => handle.asLocator().fill(input.text)),
+      execute: (input) => act(tabs, input, (handle) => handle.asLocator().fill(input.text)),
     }),
     scriptTool({
       name: "page_type",
       description: "Type text into an element, after its current value.",
       parameters: Type.Object({ ...Target, text: Type.String() }),
-      run: (input) => act(tabs, input, (handle) => handle.type(input.text)),
+      execute: (input) => act(tabs, input, (handle) => handle.type(input.text)),
     }),
     scriptTool({
       name: "page_press",
       description:
         'Press a key such as "Enter", "Tab" or "ArrowDown" on an element, or on the focused element when no target is given.',
       parameters: Type.Object({ ...Target, key: Type.String(), navigation: Navigation }),
-      run: async (input) => {
+      execute: async (input) => {
         const key = input.key as KeyInput;
         if (input.ref || input.selector) return act(tabs, input, (handle) => handle.press(key));
         const target = await page(tabs, input.tabId);
@@ -283,13 +232,13 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
       description: "Choose options of a <select> by value. Returns the selected values.",
       parameters: Type.Object({ ...Target, values: Type.Array(Type.String()) }),
       returns: Type.Array(Type.String()),
-      run: (input) => act(tabs, input, (handle) => handle.select(...input.values)),
+      execute: (input) => act(tabs, input, (handle) => handle.select(...input.values)),
     }),
     scriptTool({
       name: "page_hover",
       description: "Move the mouse over an element.",
       parameters: Type.Object(Target),
-      run: (input) => act(tabs, input, (handle) => handle.hover()),
+      execute: (input) => act(tabs, input, (handle) => handle.hover()),
     }),
     scriptTool({
       name: "page_evaluate",
@@ -297,7 +246,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
         "Evaluate a JavaScript expression in the page and return its JSON value. Promises are awaited. Use an IIFE for statements: (() => { ... })().",
       parameters: Type.Object({ expression: Type.String(), tabId: TabId }),
       returns: Type.Unknown(),
-      run: async ({ expression, tabId }) => (await page(tabs, tabId)).evaluate(expression),
+      execute: async ({ expression, tabId }) => (await page(tabs, tabId)).evaluate(expression),
     }),
     scriptTool({
       name: "page_wait_for",
@@ -309,7 +258,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
         timeoutMs: Type.Optional(Type.Integer()),
         tabId: TabId,
       }),
-      run: async ({ selector, navigation, timeoutMs, tabId }, signal) => {
+      execute: async ({ selector, navigation, timeoutMs, tabId }, { signal }) => {
         const target = await page(tabs, tabId);
         if (selector) {
           await (
@@ -328,7 +277,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
         "Capture the viewport, the full page, or one element, as an image block. Show it to yourself with image(block). Prefer page_snapshot() or page_evaluate() for reading text.",
       parameters: Type.Object({ ...Target, fullPage: Type.Optional(Type.Boolean()) }),
       returns: Image,
-      run: async ({ ref, selector, tabId, fullPage }): Promise<ImageContent> => {
+      execute: async ({ ref, selector, tabId, fullPage }): Promise<ImageContent> => {
         const target = await page(tabs, tabId);
         const options = { type: "jpeg", quality: 70, encoding: "base64" } as const;
         let data: string;
@@ -349,7 +298,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
       name: "sleep",
       description: "Wait for some milliseconds, e.g. for a page to settle.",
       parameters: Type.Object({ ms: Type.Integer({ minimum: 0, maximum: 60_000 }) }),
-      run: ({ ms }, signal) =>
+      execute: ({ ms }, { signal }) =>
         new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, ms);
           signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
