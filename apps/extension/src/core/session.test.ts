@@ -9,7 +9,12 @@ import {
   type Context,
   type Message,
 } from "@earendil-works/pi-ai";
-import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import {
+  createRegistry,
+  defineExtension,
+  Harness,
+  MemoryStorage,
+} from "@earendil-works/pi-durable";
 import { createStore } from "jotai";
 import { describe, expect, test } from "vite-plus/test";
 
@@ -17,6 +22,7 @@ import { PluginHost } from "./host.ts";
 import { definePlugin, defineTool, type RelayAPI, type RelayPlugin } from "./plugin.ts";
 import { AgentSession, coreExtension, USER_ENTRY } from "./session.ts";
 import { updateSettingsAtom } from "./settings.ts";
+import { toPiTool } from "./tools.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -34,6 +40,7 @@ async function setup(plugins: RelayPlugin[] = []) {
   const requests: Context[] = [];
   const host = new PluginHost({
     registry,
+    reserved: [lateExtension],
     fetch,
     notify: (message) => void notices.push(message),
   });
@@ -66,6 +73,12 @@ const echoTool = defineTool({
     if (value === "fail") throw new Error("echo broke");
     return value === "object" ? { echoed: true } : `echo:${value}`;
   },
+});
+
+/** Stands in for code mode: installed after the plugins, so the host must reserve its names. */
+const lateExtension = defineExtension({
+  name: "late",
+  tools: [toPiTool({ ...echoTool, name: "late_tool" })],
 });
 
 function withPlugin(setup: (relay: RelayAPI) => void): RelayPlugin {
@@ -324,6 +337,36 @@ describe("PluginHost", () => {
         .tools()
         .map((registered) => registered.tool.name),
     ).toEqual(["after"]);
+  });
+
+  test("a plugin cannot take the name or tools of another extension", async () => {
+    const { host, registry } = await setup();
+    const tool = (name: string) => ({ ...echoTool, name });
+    const plugin = (id: string, toolName: string) =>
+      definePlugin({ id, name: id, setup: (relay) => relay.registerTool(tool(toolName)) });
+    await host.load(
+      [
+        plugin("relay", "core_tool"),
+        plugin("late", "late_plugin_tool"),
+        plugin("first", "shared"),
+        plugin("second", "shared"),
+        plugin("third", "late_tool"),
+      ],
+      [],
+    );
+    expect(host.plugins.map(({ plugin, error }) => [plugin.id, error])).toEqual([
+      ["relay", 'The plugin id "relay" is reserved.'],
+      ["late", 'The plugin id "late" is reserved.'],
+      ["first", undefined],
+      ["second", 'The tool name "shared" is taken by "first".'],
+      ["third", 'The tool name "late_tool" is taken by "late".'],
+    ]);
+    expect(
+      registry
+        .snapshot()
+        .installed()
+        .map((extension) => extension.name),
+    ).toEqual(["relay", "first"]);
   });
 
   test("skips disabled plugins and keeps nothing from a plugin whose setup throws", async () => {

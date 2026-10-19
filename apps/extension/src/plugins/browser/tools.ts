@@ -16,7 +16,8 @@ function scriptTool<P extends TSchema>(tool: Omit<Tool<P>, "callers">): Tool<P> 
 
 /**
  * Scripts may only control web pages. Relay's own pages (chrome-extension://) can read its stored
- * credentials, so a script that reached one could too.
+ * credentials, so a script that reached one could too. So can an about:blank page one of them
+ * opened, which shares its origin.
  */
 function assertControllable(url: string): void {
   let protocol: string;
@@ -25,7 +26,7 @@ function assertControllable(url: string): void {
   } catch {
     throw new Error(`Not a valid URL: ${url}`);
   }
-  if (protocol === "http:" || protocol === "https:" || url === "about:blank") return;
+  if (protocol === "http:" || protocol === "https:") return;
   throw new Error(
     `${url} cannot be controlled: scripts can only control http(s) pages. Open one with tools.tabs_open({ url }).`,
   );
@@ -66,19 +67,23 @@ async function activeTabId(): Promise<number> {
   return tab.id;
 }
 
-async function page(tabs: AttachedTabs, tabId?: number): Promise<Page> {
+async function attach(tabs: AttachedTabs, tabId: number, signal: AbortSignal): Promise<Page> {
+  try {
+    return await tabs.page(tabId, signal);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new Error(
+      `Tab ${tabId} cannot be controlled (${error instanceof Error ? error.message : String(error)}). Open a regular page with tools.tabs_open({ url }).`,
+    );
+  }
+}
+
+async function page(tabs: AttachedTabs, signal: AbortSignal, tabId?: number): Promise<Page> {
   const id = tabId ?? (await activeTabId());
   // Checked before attaching, and again after: the tab may have navigated since it was attached.
   const tab = await chrome.tabs.get(id);
   for (const url of [tab.url, tab.pendingUrl]) if (url) assertControllable(url);
-  let target: Page;
-  try {
-    target = await tabs.page(id);
-  } catch (error) {
-    throw new Error(
-      `Tab ${id} cannot be controlled (${error instanceof Error ? error.message : String(error)}). Open a regular page with tools.tabs_open({ url }).`,
-    );
-  }
+  const target = await attach(tabs, id, signal);
   assertControllable(target.url());
   return target;
 }
@@ -86,6 +91,7 @@ async function page(tabs: AttachedTabs, tabId?: number): Promise<Page> {
 async function element(
   target: Page,
   { ref, selector }: { ref?: string; selector?: string },
+  signal: AbortSignal,
 ): Promise<ElementHandle<Element>> {
   if (ref) {
     const handle = await target.evaluateHandle(resolveRefInPage, ref);
@@ -97,7 +103,7 @@ async function element(
     );
   }
   if (selector) {
-    const found = await target.waitForSelector(selector, { timeout: 10_000 });
+    const found = await target.waitForSelector(selector, { timeout: 10_000, signal });
     if (found) return found;
   }
   throw new Error(selector ? `No element matches ${selector}.` : "Pass a ref or a selector.");
@@ -107,13 +113,17 @@ async function element(
 async function act<T>(
   tabs: AttachedTabs,
   input: { ref?: string; selector?: string; tabId?: number; navigation?: boolean },
+  signal: AbortSignal,
   action: (handle: ElementHandle<Element>, target: Page) => Promise<T>,
 ): Promise<T> {
-  const target = await page(tabs, input.tabId);
-  const handle = await element(target, input);
+  const target = await page(tabs, signal, input.tabId);
+  const handle = await element(target, input, signal);
   try {
     if (!input.navigation) return await action(handle, target);
-    const [, result] = await Promise.all([target.waitForNavigation(), action(handle, target)]);
+    const [, result] = await Promise.all([
+      target.waitForNavigation({ signal }),
+      action(handle, target),
+    ]);
     return result;
   } finally {
     await handle.dispose();
@@ -145,11 +155,13 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       description: "Open a new tab and wait for it to load. Pass its id as tabId to page tools.",
       parameters: Type.Object({ url: Type.String(), active: Type.Optional(Type.Boolean()) }),
       returns: Tab,
-      execute: async ({ url, active = true }) => {
+      execute: async ({ url, active = true }, { signal }) => {
         assertControllable(url);
+        // A blank tab Chrome opens has an opaque origin, unlike one a Relay page opens, so this
+        // one is attached without the check that refuses about:blank.
         const tab = await chrome.tabs.create({ url: "about:blank", active });
         if (tab.id === undefined) throw new Error("Chrome did not return the new tab");
-        await (await page(tabs, tab.id)).goto(url);
+        await (await attach(tabs, tab.id, signal)).goto(url, { signal });
         return tabInfo(await chrome.tabs.get(tab.id));
       },
     }),
@@ -181,18 +193,18 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         maxChars: Type.Optional(Type.Integer({ description: "Default 12000." })),
         tabId: TabId,
       }),
-      execute: async ({ tabId, ...options }) =>
-        (await page(tabs, tabId)).evaluate(snapshotInPage, options),
+      execute: async ({ tabId, ...options }, { signal }) =>
+        (await page(tabs, signal, tabId)).evaluate(snapshotInPage, options),
     }),
     scriptTool({
       name: "page_goto",
       description: "Navigate and wait for the page to load.",
       parameters: Type.Object({ url: Type.String(), tabId: TabId }),
       returns: Type.Object({ url: Type.String(), title: Type.String() }),
-      execute: async ({ url, tabId }) => {
+      execute: async ({ url, tabId }, { signal }) => {
         assertControllable(url);
-        const target = await page(tabs, tabId);
-        await target.goto(url);
+        const target = await page(tabs, signal, tabId);
+        await target.goto(url, { signal });
         return { url: target.url(), title: await target.title() };
       },
     }),
@@ -200,31 +212,34 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       name: "page_click",
       description: "Click an element.",
       parameters: Type.Object({ ...Target, navigation: Navigation }),
-      execute: (input) => act(tabs, input, (handle) => handle.click()),
+      execute: (input, { signal }) => act(tabs, input, signal, (handle) => handle.click()),
     }),
     scriptTool({
       name: "page_fill",
       description: "Replace the value of a text field, select, or contenteditable element.",
       parameters: Type.Object({ ...Target, text: Type.String() }),
-      execute: (input) => act(tabs, input, (handle) => handle.asLocator().fill(input.text)),
+      execute: (input, { signal }) =>
+        act(tabs, input, signal, (handle) => handle.asLocator().fill(input.text)),
     }),
     scriptTool({
       name: "page_type",
       description: "Type text into an element, after its current value.",
       parameters: Type.Object({ ...Target, text: Type.String() }),
-      execute: (input) => act(tabs, input, (handle) => handle.type(input.text)),
+      execute: (input, { signal }) => act(tabs, input, signal, (handle) => handle.type(input.text)),
     }),
     scriptTool({
       name: "page_press",
       description:
         'Press a key such as "Enter", "Tab" or "ArrowDown" on an element, or on the focused element when no target is given.',
       parameters: Type.Object({ ...Target, key: Type.String(), navigation: Navigation }),
-      execute: async (input) => {
+      execute: async (input, { signal }) => {
         const key = input.key as KeyInput;
-        if (input.ref || input.selector) return act(tabs, input, (handle) => handle.press(key));
-        const target = await page(tabs, input.tabId);
+        if (input.ref || input.selector) {
+          return act(tabs, input, signal, (handle) => handle.press(key));
+        }
+        const target = await page(tabs, signal, input.tabId);
         if (!input.navigation) return target.keyboard.press(key);
-        await Promise.all([target.waitForNavigation(), target.keyboard.press(key)]);
+        await Promise.all([target.waitForNavigation({ signal }), target.keyboard.press(key)]);
       },
     }),
     scriptTool({
@@ -232,13 +247,14 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       description: "Choose options of a <select> by value. Returns the selected values.",
       parameters: Type.Object({ ...Target, values: Type.Array(Type.String()) }),
       returns: Type.Array(Type.String()),
-      execute: (input) => act(tabs, input, (handle) => handle.select(...input.values)),
+      execute: (input, { signal }) =>
+        act(tabs, input, signal, (handle) => handle.select(...input.values)),
     }),
     scriptTool({
       name: "page_hover",
       description: "Move the mouse over an element.",
       parameters: Type.Object(Target),
-      execute: (input) => act(tabs, input, (handle) => handle.hover()),
+      execute: (input, { signal }) => act(tabs, input, signal, (handle) => handle.hover()),
     }),
     scriptTool({
       name: "page_evaluate",
@@ -246,7 +262,8 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         "Evaluate a JavaScript expression in the page and return its JSON value. Promises are awaited. Use an IIFE for statements: (() => { ... })().",
       parameters: Type.Object({ expression: Type.String(), tabId: TabId }),
       returns: Type.Unknown(),
-      execute: async ({ expression, tabId }) => (await page(tabs, tabId)).evaluate(expression),
+      execute: async ({ expression, tabId }, { signal }) =>
+        (await page(tabs, signal, tabId)).evaluate(expression),
     }),
     scriptTool({
       name: "page_wait_for",
@@ -259,7 +276,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         tabId: TabId,
       }),
       execute: async ({ selector, navigation, timeoutMs, tabId }, { signal }) => {
-        const target = await page(tabs, tabId);
+        const target = await page(tabs, signal, tabId);
         if (selector) {
           await (
             await target.waitForSelector(selector, { visible: true, timeout: timeoutMs, signal })
@@ -277,12 +294,12 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         "Capture the viewport, the full page, or one element, as an image block. Show it to yourself with image(block). Prefer page_snapshot() or page_evaluate() for reading text.",
       parameters: Type.Object({ ...Target, fullPage: Type.Optional(Type.Boolean()) }),
       returns: Image,
-      execute: async ({ ref, selector, tabId, fullPage }): Promise<ImageContent> => {
-        const target = await page(tabs, tabId);
+      execute: async ({ ref, selector, tabId, fullPage }, { signal }): Promise<ImageContent> => {
+        const target = await page(tabs, signal, tabId);
         const options = { type: "jpeg", quality: 70, encoding: "base64" } as const;
         let data: string;
         if (ref || selector) {
-          const handle = await element(target, { ref, selector });
+          const handle = await element(target, { ref, selector }, signal);
           try {
             data = await handle.screenshot(options);
           } finally {

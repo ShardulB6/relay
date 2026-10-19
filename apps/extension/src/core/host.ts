@@ -2,6 +2,7 @@ import {
   defineExtension,
   section,
   type AgentEvent,
+  type Extension,
   type Registry,
 } from "@earendil-works/pi-durable";
 
@@ -23,6 +24,8 @@ const PLUGIN_ID = /^[a-z][a-z0-9_-]*$/;
 export interface HostDependencies {
   /** Where plugins' tools and prompt sections are installed. */
   registry: Registry;
+  /** Extensions installed after the plugins, whose names and tools plugins must not take. */
+  reserved: readonly Extension[];
   fetch: typeof fetch;
   /** Report a plugin failure to the user. */
   notify(message: string): void;
@@ -89,7 +92,19 @@ export class PluginHost {
       if (this.plugins.some((other) => other !== loaded && other.plugin.id === plugin.id)) {
         throw new Error(`Another plugin already has the id "${plugin.id}".`);
       }
+      const others = [...this.#deps.registry.snapshot().installed(), ...this.#deps.reserved];
+      // ...and so would taking the name of Relay's own extensions.
+      if (others.some((extension) => extension.name === plugin.id)) {
+        throw new Error(`The plugin id "${plugin.id}" is reserved.`);
+      }
       await plugin.setup(api);
+      // pi resolves a tool call by name, so two tools with one name would shadow each other.
+      for (const tool of tools) {
+        const owner = others.find((extension) =>
+          extension.tools?.some((other) => other.name === tool.name),
+        );
+        if (owner) throw new Error(`The tool name "${tool.name}" is taken by "${owner.name}".`);
+      }
       // Installation is all or nothing, and throws on, e.g., two tools with the same name.
       this.#deps.registry.install(
         defineExtension({

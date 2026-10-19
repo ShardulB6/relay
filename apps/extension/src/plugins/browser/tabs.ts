@@ -42,7 +42,12 @@ export class AttachedTabs {
     });
   }
 
-  async page(tabId: number): Promise<Page> {
+  /**
+   * The tab's page, attaching first if needed. Stop detaches every tab, so a stopped tool must not
+   * attach again: nothing would detach it.
+   */
+  async page(tabId: number, signal: AbortSignal): Promise<Page> {
+    signal.throwIfAborted();
     let browser = this.#browsers.get(tabId);
     if (!browser) {
       browser = ExtensionTransport.connectTab(tabId).then((transport) =>
