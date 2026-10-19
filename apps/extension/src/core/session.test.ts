@@ -9,21 +9,12 @@ import {
   type Context,
   type Message,
 } from "@earendil-works/pi-ai";
-import {
-  createRegistry,
-  defineExtension,
-  defineTool,
-  hook,
-  section,
-  Harness,
-  MemoryStorage,
-  ToolTask,
-} from "@earendil-works/pi-durable";
+import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { createStore } from "jotai";
 import { describe, expect, test } from "vite-plus/test";
 
 import { PluginHost } from "./host.ts";
-import { definePlugin, type RelayAPI, type RelayPlugin } from "./plugin.ts";
+import { definePlugin, defineTool, type RelayAPI, type RelayPlugin } from "./plugin.ts";
 import { AgentSession, coreExtension, USER_ENTRY } from "./session.ts";
 import { updateSettingsAtom } from "./settings.ts";
 
@@ -41,18 +32,14 @@ async function setup(plugins: RelayPlugin[] = []) {
 
   const notices: string[] = [];
   const requests: Context[] = [];
-  const sessionRef: { current?: AgentSession } = {};
   const host = new PluginHost({
     registry,
-    models,
     fetch,
-    ui: { notify: (message) => void notices.push(message), openSettings() {}, refresh() {} },
-    session: () => sessionRef.current!,
+    notify: (message) => void notices.push(message),
   });
   await host.load(plugins, []);
   const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
   const session = new AgentSession({ harness, host, models, store });
-  sessionRef.current = session;
   await session.start();
 
   /** Script the model's replies and record each request it receives. */
@@ -75,7 +62,10 @@ const echoTool = defineTool({
   name: "echo",
   description: "Returns its input",
   parameters: Type.Object({ value: Type.String() }),
-  execute: async ({ value }) => ({ output: [{ type: "text", text: `echo:${value}` }] }),
+  execute: async ({ value }) => {
+    if (value === "fail") throw new Error("echo broke");
+    return value === "object" ? { echoed: true } : `echo:${value}`;
+  },
 });
 
 function withPlugin(setup: (relay: RelayAPI) => void): RelayPlugin {
@@ -91,14 +81,14 @@ function lastUser(messages: readonly Message[]) {
 }
 
 describe("AgentSession", () => {
-  test("runs tools from plugin extensions and feeds results back to the model", async () => {
+  test("runs plugin tools and feeds their results back to the model", async () => {
     const { session, respond, requests, send } = await setup([
-      withPlugin((relay) =>
-        relay.registerExtension(defineExtension({ name: "echo", tools: [echoTool] })),
-      ),
+      withPlugin((relay) => relay.registerTool(echoTool)),
     ]);
     respond(
       [fauxToolCall("echo", { value: "ping" }), { stopReason: "toolUse" }],
+      [fauxToolCall("echo", { value: "object" }), { stopReason: "toolUse" }],
+      [fauxToolCall("echo", { value: "fail" }), { stopReason: "toolUse" }],
       [fauxText("done")],
     );
 
@@ -109,6 +99,13 @@ describe("AgentSession", () => {
       isError: false,
       content: [{ type: "text", text: "echo:ping" }],
     });
+    expect(lastToolResult(requests[2]!.messages)).toMatchObject({
+      isError: false,
+      content: [{ type: "text", text: JSON.stringify({ echoed: true }, null, 2) }],
+    });
+    const failed = lastToolResult(requests[3]!.messages);
+    expect(failed).toMatchObject({ isError: true });
+    expect(JSON.stringify(failed!.content)).toContain("echo broke");
     expect(session.view.entries.at(-1)?.model?.[0]).toMatchObject({
       role: "assistant",
       stopReason: "stop",
@@ -116,12 +113,10 @@ describe("AgentSession", () => {
     expect(session.isRunning).toBe(false);
   });
 
-  test("sends extension sections and before_agent_start context, and shows only the typed text", async () => {
+  test("sends prompt sections and before_agent_start context, and shows only the typed text", async () => {
     const { session, respond, requests, send } = await setup([
       withPlugin((relay) => {
-        relay.registerExtension(
-          defineExtension({ name: "extra", sections: [section("extra", () => "SECTION-EXTRA")] }),
-        );
+        relay.registerPromptSection("SECTION-EXTRA");
         relay.on("before_agent_start", () => ({ context: "Active tab: example.com" }));
       }),
     ]);
@@ -137,51 +132,6 @@ describe("AgentSession", () => {
     expect(session.view.entries.find((entry) => entry.kind === USER_ENTRY)?.data).toEqual({
       text: "hello",
     });
-  });
-
-  test("extension hooks can block a tool call", async () => {
-    const { respond, requests, send } = await setup([
-      withPlugin((relay) =>
-        relay.registerExtension(
-          defineExtension({
-            name: "guard",
-            tools: [echoTool],
-            hooks: [
-              hook(ToolTask, {
-                beforeTool: (call) =>
-                  call.arguments.value === "secret" ? { block: "not allowed" } : undefined,
-              }),
-            ],
-          }),
-        ),
-      ),
-    ]);
-    respond(
-      [fauxToolCall("echo", { value: "secret" }), { stopReason: "toolUse" }],
-      [fauxText("done")],
-    );
-
-    await send("go");
-
-    const result = lastToolResult(requests[1]!.messages);
-    expect(result).toMatchObject({ isError: true });
-    expect(JSON.stringify(result!.content)).toContain("not allowed");
-  });
-
-  test("input hooks can rewrite or consume what the user typed", async () => {
-    const { respond, requests, send } = await setup([
-      withPlugin((relay) => {
-        relay.on("input", ({ text }) => (text === "swallow" ? { handled: true } : undefined));
-        relay.on("input", ({ text }) => ({ text: text.toUpperCase() }));
-      }),
-    ]);
-    respond([fauxText("ok")]);
-
-    await send("swallow");
-    expect(requests).toHaveLength(0);
-
-    await send("shout");
-    expect(lastUser(requests[0]!.messages).content).toMatch(/SHOUT$/);
   });
 
   test("sends attached images when the model accepts them, and refuses them otherwise", async () => {
@@ -224,13 +174,10 @@ describe("AgentSession", () => {
     expect(session.view.entries.at(-1)?.model?.[0]).toMatchObject({ stopReason: "stop" });
   });
 
-  test("forwards agent events to plugins", async () => {
-    const events: string[] = [];
+  test("tells plugins when a run ends", async () => {
+    let runs = 0;
     const { respond, send } = await setup([
-      withPlugin((relay) => {
-        relay.on("run_start", () => void events.push("run_start"));
-        relay.on("run_end", () => void events.push("run_end"));
-      }),
+      withPlugin((relay) => relay.on("run_end", () => void runs++)),
     ]);
     respond([fauxText("ok")]);
 
@@ -238,7 +185,7 @@ describe("AgentSession", () => {
     // Events are delivered after their commit; give the stream a moment to drain.
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(events).toEqual(["run_start", "run_end"]);
+    expect(runs).toBe(1);
   });
 
   test("falls back to an available model when the selected one is unknown", async () => {
@@ -266,11 +213,7 @@ describe("AgentSession", () => {
   });
 
   test("reset opens a new conversation, which the next start reopens", async () => {
-    const events: string[] = [];
-    const plugin = withPlugin((relay) =>
-      relay.on("conversation_start", ({ reason }) => void events.push(reason)),
-    );
-    const { session, harness, host, models, store, respond, send } = await setup([plugin]);
+    const { session, harness, host, models, store, respond, send } = await setup();
     respond([fauxText("one")]);
     await send("first");
     const first = session.conversationId;
@@ -278,11 +221,38 @@ describe("AgentSession", () => {
     await session.reset();
     expect(session.conversationId).not.toBe(first);
     expect(session.view.entries).toHaveLength(0);
-    expect(events).toEqual(["startup", "new"]);
 
     const reopened = new AgentSession({ harness, host, models, store });
     await reopened.start();
     expect(reopened.conversationId).toBe(session.conversationId);
+  });
+
+  test("Stop ends a plugin tool that ignores its abort signal", async () => {
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    const { session, harness, respond } = await setup([
+      withPlugin((relay) =>
+        relay.registerTool(
+          defineTool({
+            name: "hang",
+            description: "Never returns",
+            parameters: Type.Object({}),
+            execute: () => {
+              started();
+              return new Promise(() => {});
+            },
+          }),
+        ),
+      ),
+    ]);
+    respond([fauxToolCall("hang", {}), { stopReason: "toolUse" }], [fauxText("unused")]);
+
+    await session.prompt("go");
+    await running;
+    await session.abort();
+    await harness.waitForIdle(context);
+
+    expect(session.isRunning).toBe(false);
   });
 
   test("drops a message whose conversation was replaced while it was being prepared", async () => {
@@ -311,38 +281,39 @@ describe("AgentSession", () => {
 });
 
 describe("PluginHost", () => {
-  test("skips disabled plugins and survives a plugin whose setup throws", async () => {
+  test("skips disabled plugins and installs nothing from a plugin whose setup throws", async () => {
     const { host, registry } = await setup();
+    const tool = (name: string) => ({ ...echoTool, name });
     await host.load(
       [
-        definePlugin({
-          id: "off",
-          name: "Off",
-          setup: (relay) =>
-            relay.registerExtension(defineExtension({ name: "off", tools: [echoTool] })),
-        }),
+        definePlugin({ id: "off", name: "Off", setup: (relay) => relay.registerTool(tool("off")) }),
         definePlugin({
           id: "broken",
           name: "Broken",
-          setup() {
+          setup(relay) {
+            relay.registerTool(tool("broken"));
             throw new Error("bad setup");
           },
         }),
         definePlugin({
           id: "good",
           name: "Good",
-          setup: (relay) => relay.registerCommand("/hi", { description: "hi", handler() {} }),
+          setup: (relay) => relay.registerTool(tool("good")),
         }),
       ],
       ["off"],
     );
 
-    expect(registry.snapshot().tools()).toHaveLength(0);
+    expect(
+      registry
+        .snapshot()
+        .tools()
+        .map((registered) => registered.tool.name),
+    ).toEqual(["good"]);
     expect(host.plugins.map(({ plugin, enabled, error }) => [plugin.id, enabled, error])).toEqual([
       ["off", false, undefined],
       ["broken", true, "bad setup"],
       ["good", true, undefined],
     ]);
-    expect(host.commands.has("hi")).toBe(true);
   });
 });

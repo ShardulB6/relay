@@ -1,6 +1,6 @@
 export const BROWSER_PROMPT = `## Browser control
 
-You control the user's browser by writing scripts for the \`codemode\` tool. Scripts reach the browser only through the \`tools.tabs_*\` and \`tools.page_*\` functions listed in the codemode section, plus \`tools.sleep({ ms })\`.
+You control the user's browser by writing scripts for the \`codemode\` tool. Scripts reach the browser only through the \`tools.tabs_*\` and \`tools.page_*\` functions listed in the codemode section, plus \`tools.sleep({ ms })\`. Every \`page_*\` tool takes an optional \`tabId\` and defaults to the active tab; elements are targeted by a ref from \`page_snapshot()\` or a CSS selector.
 
 Work in a loop of inspect, act, verify:
 

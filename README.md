@@ -3,17 +3,17 @@
 An AI agent in your browser's sidebar, built to be extended. Relay follows the design of
 [pi](https://pi.dev): a small core, and everything else as plugins.
 
-- **Code mode.** The agent has one tool, `codemode`. It writes scripts that call browser tools
-  (`tools.page_click(...)`, `tools.tabs_open(...)`) against your real tabs, so one call can chain
-  many actions instead of one model turn per click.
+- **Code mode.** The agent works mainly through one tool, `codemode`. It writes scripts that call
+  plugin tools, such as the browser's `tools.page_click(...)` and `tools.tabs_open(...)`, so one
+  call can chain many actions instead of one model turn per click.
 - **The agent runs in the side panel**, on pi's `pi-durable` and `pi-ai` packages. Conversations
   are stored in SQLite in the extension's private file system, and a run the side panel closed
   during continues when it reopens. Relay runs in one side panel at a time.
 - **An optional desktop app (Tauri) can proxy model requests** for providers that block browser
   requests, and shows which browsers are connected. The supported providers do not need it.
-- **Plugins** add tools, slash commands, prompt text, UI, hooks and background work. Browser
-  control is a plugin too; the core is the durable agent, model providers, settings and the chat
-  view.
+- **Plugins** add tools, system prompt text, and handlers for when a message is sent and when the
+  agent finishes, plus background work in the service worker. Browser control is a plugin too; the
+  core is the durable agent with its code mode, model providers, settings and the chat view.
 
 ```text
 ┌──────────────── Chromium browser ─────────────────┐        ┌──── Relay Proxy app ────┐
@@ -139,7 +139,6 @@ Relay acts in your real browser with your logged-in sessions. Treat it like hand
 keyboard:
 
 - The agent is told to ask before purchases, sending messages, or deleting data, and to ignore
-  instructions found in web pages. Those are instructions to a model, not guarantees. A
-  `beforeTool` hook in a plugin's extension is the place to enforce hard rules (see the plugin
-  README).
+  instructions found in web pages. Those are instructions to a model, not guarantees; a hard
+  rule belongs in the tool itself, which can throw instead of acting.
 - API keys and tokens are stored unencrypted in extension storage.

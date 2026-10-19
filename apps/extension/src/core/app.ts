@@ -8,7 +8,8 @@ import { StoredCredentials } from "./credentials.ts";
 import { openConversationStorage } from "./durable/open.ts";
 import { Emitter } from "./events.ts";
 import { PluginHost } from "./host.ts";
-import type { RelayPlugin, UiAPI } from "./plugin.ts";
+import { codemodeExtension } from "./codemode.ts";
+import type { RelayPlugin } from "./plugin.ts";
 import { registerProviders } from "./providers/index.ts";
 import { ProxyClient } from "./proxy.ts";
 import { AgentSession, coreExtension } from "./session.ts";
@@ -22,22 +23,12 @@ export interface Notice {
   level: "info" | "error";
 }
 
-/** What the UI listens to; plugins reach it through `relay.ui`. */
-export class UiBridge implements UiAPI {
+/** Notices for the UI to show, such as a plugin failing. */
+export class UiBridge {
   readonly onNotice = new Emitter<Notice>();
-  readonly onOpenSettings = new Emitter();
-  readonly onRefresh = new Emitter();
 
   notify(message: string, level: Notice["level"] = "info"): void {
     this.onNotice.emit({ message, level });
-  }
-
-  openSettings(): void {
-    this.onOpenSettings.emit();
-  }
-
-  refresh(): void {
-    this.onRefresh.emit();
   }
 }
 
@@ -95,19 +86,14 @@ export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
   const registry = createRegistry();
   registry.install(coreExtension);
 
-  // The host hands `session` to plugins lazily because the session needs the host first.
-  const sessionRef: { current?: AgentSession } = {};
   const host = new PluginHost({
     registry,
-    models,
     fetch: proxy.fetch,
-    ui,
-    session: () => {
-      if (!sessionRef.current) throw new Error("relay.session is not available during setup()");
-      return sessionRef.current;
-    },
+    notify: (message) => ui.notify(message, "error"),
   });
   await host.load(plugins, store.get(settingsAtom).disabledPlugins);
+  // After the plugins, so their guidance precedes code mode's list of the tools scripts can call.
+  registry.install(codemodeExtension());
   proxy.start();
 
   const harness = await Harness.open(
@@ -122,7 +108,6 @@ export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
     BACKGROUND_CONTEXT,
   );
   const session = new AgentSession({ harness, host, models, store });
-  sessionRef.current = session;
   await session.start();
   return { store, proxy, credentials, models, host, harness, session, ui, deviceId };
 }

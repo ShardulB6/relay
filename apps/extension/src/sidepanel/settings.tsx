@@ -392,13 +392,6 @@ export function SettingsView({
             </Field>
           </FieldGroup>
         </FieldSet>
-
-        {host.settingsSections.map((section) => (
-          <FieldSet key={section.id}>
-            <FieldLegend>{section.title}</FieldLegend>
-            {section.render()}
-          </FieldSet>
-        ))}
       </div>
     </div>
   );

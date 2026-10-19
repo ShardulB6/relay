@@ -33,13 +33,14 @@ import { Spinner } from "@/components/ui/spinner";
 
 import type { RelayApp } from "../core/app.ts";
 import { USER_ENTRY, type UserEntryData } from "../core/session.ts";
+import { CodemodeCall } from "./codemode.tsx";
 import { Markdown } from "./markdown.tsx";
 
 function text(content: ToolResultMessage["content"]): string {
   return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
-/** Keeps a plugin renderer that throws from taking the transcript down with it. */
+/** Keeps a tool view that throws from taking the transcript down with it. */
 class RendererBoundary extends Component<{ children: ReactNode }, { error?: string }> {
   state: { error?: string } = {};
 
@@ -69,12 +70,11 @@ function ToolCallView({
   call: ToolCall;
   result: ToolResultMessage | undefined;
 }) {
-  const { session, host } = app;
+  const { session } = app;
   const live = session.live;
   const slot: ToolSlot | undefined = live.tools?.find((candidate) => candidate.callId === call.id);
   const isRunning = !result && session.isRunning && (slot === undefined || slot.status !== "done");
   const isError = result?.isError ?? false;
-  const view = host.toolViews.get(call.name);
   const status = isRunning ? "running" : isError ? "error" : result ? "done" : "stopped";
   // Details stay open while there is something to watch or fix, unless the user chose otherwise.
   const [chosen, setChosen] = useState<boolean>();
@@ -83,20 +83,17 @@ function ToolCallView({
     (candidate) => candidate.parentCallId === call.id,
   );
 
+  const isScript = call.name === "codemode";
   let body: ReactNode;
-  if (view?.render) {
-    try {
-      body = view.render({
-        args: call.arguments,
-        result: result && { content: result.content, details: result.details },
-        isError,
-        isRunning,
-        output: slot?.output,
-        nested,
-      });
-    } catch (error) {
-      body = <ToolOutput>Renderer failed: {String(error)}</ToolOutput>;
-    }
+  if (isScript) {
+    body = (
+      <CodemodeCall
+        args={call.arguments}
+        result={result && { content: result.content, details: result.details }}
+        output={slot?.output}
+        nested={nested}
+      />
+    );
   } else {
     const output = result ? text(result.content) : slot?.output;
     body = (
@@ -114,7 +111,7 @@ function ToolCallView({
       >
         <MarkerIcon>{STATUS_ICON[status]}</MarkerIcon>
         <MarkerContent className={isRunning ? "shimmer" : undefined}>
-          {view?.label ?? call.name}
+          {isScript ? "Run script" : call.name}
           <span className="sr-only">: {status}</span>
         </MarkerContent>
         <ChevronRightIcon className="size-3.5! transition-transform group-data-panel-open/tool:rotate-90" />

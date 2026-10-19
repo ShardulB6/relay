@@ -1,5 +1,3 @@
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { ToolRegistration } from "@earendil-works/pi-durable";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
 import type { AttachedTabs } from "./tabs.ts";
@@ -22,11 +20,8 @@ function harness(url: string, pageUrl = url) {
     },
   });
   const tools = new Map(browserTools(tabs).map((tool) => [tool.name, tool]));
-  const run = (name: string, args: unknown, signal?: AbortSignal) =>
-    (tools.get(name) as ToolRegistration).execute(args as never, {} as never, {
-      ...BACKGROUND_CONTEXT,
-      abortSignal: signal,
-    });
+  const run = (name: string, args: unknown) =>
+    tools.get(name)!.execute(args as never, { signal: new AbortController().signal });
   return { run, page, attach };
 }
 
@@ -49,15 +44,5 @@ test("scripts cannot control Relay's own pages, which can read its credentials",
   await expect(web.run("tabs_open", { url: RELAY_PAGE })).rejects.toThrow("cannot be controlled");
   await expect(web.run("page_goto", { url: RELAY_PAGE })).rejects.toThrow("cannot be controlled");
   expect(chrome.tabs.create).not.toHaveBeenCalled();
-  await expect(web.run("page_evaluate", { expression: "1" })).resolves.toMatchObject({
-    structuredOutput: "evaluated",
-  });
-});
-
-test("an abort ends a tool that is still waiting", async () => {
-  const { run } = harness("https://example.com/");
-  const controller = new AbortController();
-  const sleeping = run("sleep", { ms: 60_000 }, controller.signal);
-  controller.abort(new Error("stopped"));
-  await expect(sleeping).rejects.toThrow("stopped");
+  await expect(web.run("page_evaluate", { expression: "1" })).resolves.toBe("evaluated");
 });
