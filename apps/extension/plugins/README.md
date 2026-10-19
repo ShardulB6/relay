@@ -34,8 +34,8 @@ A plugin's `id` is lowercase letters, digits, `-` and `_`, starting with a lette
 A plugin that breaks this, throws in `setup`, or registers two tools with the same name is
 reported in settings and installs nothing; the other plugins still load.
 
-Browser control is a plugin too, written against this same API; it lives in
-`src/plugins/browser/`. The core is the agent with its code mode, model providers, settings and
+Browser control and userscripts are plugins too, written against this same API; they live in
+`src/plugins/`. The core is the agent with its code mode, model providers, settings and
 the chat view.
 
 ## What a plugin can do
@@ -108,5 +108,9 @@ export default defineBackgroundPlugin({
 });
 ```
 
-The background half gets `relay.enabled()` and the same `relay.storage` as the side-panel half.
-Use storage to share state between them.
+The background half gets `relay.enabled()`, `relay.onEnabledChange(callback)` for when the user
+turns the plugin on or off, and the same `relay.storage` as the side-panel half. Use storage to
+share state between them.
+
+The built-in userscripts plugin (`src/plugins/userscripts/`) is a fuller example: its tools send
+messages to its background half, which owns the saved scripts and Chrome's registrations.
