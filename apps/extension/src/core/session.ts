@@ -162,15 +162,21 @@ export class AgentSession implements SessionAPI {
     if (input.handled || (!input.text.trim() && images.length === 0)) return;
 
     this.error = undefined;
+    // The message is for the conversation shown now. If the user starts another one while it is
+    // being prepared, it is dropped rather than sent to the new one.
+    const conversation = this.#open();
+    const current = () => this.#conversation === conversation;
     try {
       const model = await this.#resolveModel();
       if (images.length > 0 && !acceptsImages(model)) throw new Error(IMAGES_UNSUPPORTED);
+      if (!current()) return;
       await this.#configure(model);
       const ambient = [
         `Current time: ${new Date().toString()}`,
         ...(await host.beforeAgentStart(input.text)),
       ];
-      await this.#open().submit(
+      if (!current()) return;
+      await conversation.submit(
         {
           type: "input",
           content: userContent(ambient, input.text, images),

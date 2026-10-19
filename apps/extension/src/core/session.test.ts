@@ -284,6 +284,30 @@ describe("AgentSession", () => {
     await reopened.start();
     expect(reopened.conversationId).toBe(session.conversationId);
   });
+
+  test("drops a message whose conversation was replaced while it was being prepared", async () => {
+    let release!: () => void;
+    const preparing = new Promise<void>((resolve) => (release = resolve));
+    const plugin = withPlugin((relay) =>
+      relay.on("before_agent_start", async () => {
+        await preparing;
+        return { context: "slow context" };
+      }),
+    );
+    const { session, harness, respond, requests } = await setup([plugin]);
+    respond([fauxText("never sent")]);
+    const first = session.conversationId;
+
+    const sending = session.prompt("for the first conversation");
+    await session.reset();
+    release();
+    await sending;
+    await harness.waitForIdle(context);
+
+    expect(session.conversationId).not.toBe(first);
+    expect(session.view.entries).toHaveLength(0);
+    expect(requests).toHaveLength(0);
+  });
 });
 
 describe("PluginHost", () => {

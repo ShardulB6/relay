@@ -24,18 +24,51 @@ function scriptTool<P extends TSchema>({
   description: string;
   parameters: P;
   returns?: TSchema;
-  run: (args: Static<P>) => Promise<unknown>;
+  run: (args: Static<P>, signal: AbortSignal) => Promise<unknown>;
 }): ToolRegistration {
   return defineTool({
     ...tool,
     callers: ["tools"],
     ...(returns ? { structuredOutputSchema: returns } : {}),
-    async execute(args) {
-      const value = await run(args);
+    async execute(args, _api, context) {
+      const signal = context.abortSignal ?? NEVER_ABORTED;
+      const value = await abortable(run(args, signal), signal);
       if (returns) return { structuredOutput: (value ?? null) as JsonValue };
       return typeof value === "string" ? { output: [{ type: "text", text: value }] } : {};
     },
   }) as ToolRegistration;
+}
+
+const NEVER_ABORTED = new AbortController().signal;
+
+/**
+ * Settle as `work` does, or reject as soon as `signal` aborts: pi waits for a running tool before
+ * an abort completes, so Stop must not wait on the page.
+ */
+function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+/**
+ * Scripts may only control web pages. Relay's own pages (chrome-extension://) can read its stored
+ * credentials, so a script that reached one could too.
+ */
+function assertControllable(url: string): void {
+  let protocol: string;
+  try {
+    protocol = new URL(url).protocol;
+  } catch {
+    throw new Error(`Not a valid URL: ${url}`);
+  }
+  if (protocol === "http:" || protocol === "https:" || url === "about:blank") return;
+  throw new Error(
+    `${url} cannot be controlled: scripts can only control http(s) pages. Open one with tools.tabs_open({ url }).`,
+  );
 }
 
 const TabId = Type.Optional(
@@ -75,13 +108,19 @@ async function activeTabId(): Promise<number> {
 
 async function page(tabs: AttachedTabs, tabId?: number): Promise<Page> {
   const id = tabId ?? (await activeTabId());
+  // Checked before attaching, and again after: the tab may have navigated since it was attached.
+  const tab = await chrome.tabs.get(id);
+  for (const url of [tab.url, tab.pendingUrl]) if (url) assertControllable(url);
+  let target: Page;
   try {
-    return await tabs.page(id);
+    target = await tabs.page(id);
   } catch (error) {
     throw new Error(
-      `Tab ${id} cannot be controlled (${error instanceof Error ? error.message : String(error)}). Browser-internal pages such as chrome:// are protected; open a regular page with tools.tabs_open({ url }).`,
+      `Tab ${id} cannot be controlled (${error instanceof Error ? error.message : String(error)}). Open a regular page with tools.tabs_open({ url }).`,
     );
   }
+  assertControllable(target.url());
+  return target;
 }
 
 async function element(
@@ -158,6 +197,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
       parameters: Type.Object({ url: Type.String(), active: Type.Optional(Type.Boolean()) }),
       returns: Tab,
       run: async ({ url, active = true }) => {
+        assertControllable(url);
         const tab = await chrome.tabs.create({ url: "about:blank", active });
         if (tab.id === undefined) throw new Error("Chrome did not return the new tab");
         await (await page(tabs, tab.id)).goto(url);
@@ -201,6 +241,7 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
       parameters: Type.Object({ url: Type.String(), tabId: TabId }),
       returns: Type.Object({ url: Type.String(), title: Type.String() }),
       run: async ({ url, tabId }) => {
+        assertControllable(url);
         const target = await page(tabs, tabId);
         await target.goto(url);
         return { url: target.url(), title: await target.title() };
@@ -268,14 +309,14 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
         timeoutMs: Type.Optional(Type.Integer()),
         tabId: TabId,
       }),
-      run: async ({ selector, navigation, timeoutMs, tabId }) => {
+      run: async ({ selector, navigation, timeoutMs, tabId }, signal) => {
         const target = await page(tabs, tabId);
         if (selector) {
           await (
-            await target.waitForSelector(selector, { visible: true, timeout: timeoutMs })
+            await target.waitForSelector(selector, { visible: true, timeout: timeoutMs, signal })
           )?.dispose();
         } else if (navigation) {
-          await target.waitForNavigation({ timeout: timeoutMs });
+          await target.waitForNavigation({ timeout: timeoutMs, signal });
         } else {
           throw new Error("Pass a selector or navigation: true.");
         }
@@ -308,7 +349,11 @@ export function browserTools(tabs: AttachedTabs): ToolRegistration[] {
       name: "sleep",
       description: "Wait for some milliseconds, e.g. for a page to settle.",
       parameters: Type.Object({ ms: Type.Integer({ minimum: 0, maximum: 60_000 }) }),
-      run: ({ ms }) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+      run: ({ ms }, signal) =>
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, ms);
+          signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+        }),
     }),
   ];
 }
