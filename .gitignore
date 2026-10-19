@@ -14,7 +14,6 @@ dist-ssr
 
 # Rust / Tauri
 target
-apps/proxy/src-tauri/gen
 
 # Editor directories and files
 .vscode/*

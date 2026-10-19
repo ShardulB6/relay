@@ -41,7 +41,6 @@ async function setup(plugins: RelayPlugin[] = []) {
   const host = new PluginHost({
     registry,
     reserved: [lateExtension],
-    fetch,
     notify: (message) => void notices.push(message),
   });
   await host.load(plugins, []);

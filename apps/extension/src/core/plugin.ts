@@ -115,6 +115,4 @@ export interface RelayAPI {
   on<E extends RelayEventName>(event: E, handler: RelayEventHandler<E>): void;
   /** Persistent storage private to this plugin. */
   readonly storage: KeyValueStore;
-  /** `fetch` that goes through the Relay Proxy app when it is enabled. */
-  readonly fetch: typeof fetch;
 }

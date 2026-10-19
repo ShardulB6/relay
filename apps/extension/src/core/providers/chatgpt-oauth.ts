@@ -130,7 +130,7 @@ export function chatgptModels<T extends { id: string }>(
   return models.filter((model) => Object.hasOwn(OPENAI_CODEX_MODELS, model.id));
 }
 
-export function chatgptOAuth(fetch: typeof globalThis.fetch): OAuthAuth {
+export function chatgptOAuth(): OAuthAuth {
   async function requestToken(body: Record<string, string>, signal: AbortSignal) {
     const response = await fetch(TOKEN_URL, {
       method: "POST",
