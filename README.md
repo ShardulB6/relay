@@ -59,12 +59,6 @@ GitHub Actions runs CI on pull requests and pushes to `main`. Feature branch pus
 are checked through their pull request, so they do not trigger a second CI run.
 It checks formatting, lint and types, runs unit tests, and builds the extension.
 
-To download a ready-to-run build, open **Actions → Build downloads → Run workflow**
-and select the branch to build. After the job finishes, download the `relay-extension`
-artifact from the workflow run (retained for 30 days), unzip it, then use **Load unpacked** in
-`chrome://extensions` and select the folder containing `manifest.json`. The manual workflow
-becomes available after it is merged into `main`.
-
 To publish a release, open **Actions → Create release → Run workflow** on `main` and enter a
 version such as `0.2.0`. It sets that version in `apps/extension/package.json`, commits it to
 `main`, tags `v0.2.0`, and publishes a GitHub release with the built extension ZIP attached and
