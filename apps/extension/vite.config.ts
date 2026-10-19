@@ -11,7 +11,6 @@ export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss(), crx({ manifest })],
   resolve: {
     alias: {
-      "@relay/sdk": fileURLToPath(new URL("./src/sdk.ts", import.meta.url)),
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },

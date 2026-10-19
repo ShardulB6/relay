@@ -1,12 +1,16 @@
 # Relay plugins
 
-A plugin gives the agent tools. Every folder here with an `index.ts` that default-exports a plugin
-is bundled into the extension. Add a folder, rebuild (`vp build`, or keep `vp dev` running), and
-reload the extension. Plugins can be turned off in settings.
+A plugin gives the agent tools. Each plugin is a folder here whose `index.ts` default-exports it,
+listed in `index.ts` next to this file. Plugins are bundled into the extension at build time;
+nothing is loaded at runtime. To add one, create its folder, add it to the list, rebuild
+(`vp build`, or keep `vp dev` running), and reload the extension. Plugins can be turned off in
+settings.
 
 ```ts
-// plugins/weather/index.ts
-import { definePlugin, defineTool, Type } from "@relay/sdk";
+// src/plugins/weather/index.ts
+import { Type } from "@earendil-works/pi-ai";
+
+import { definePlugin, defineTool } from "../../core/plugin.ts";
 
 export default definePlugin({
   id: "weather",
@@ -33,9 +37,8 @@ A plugin's `id` is lowercase letters, digits, `-` and `_`, starting with a lette
 core. A plugin that breaks these rules or throws in `setup` is reported in settings and installs
 nothing; the other plugins still load.
 
-Browser control and userscripts are plugins too, written against this same API; they live in
-`src/plugins/`. The core is the agent with its code mode, model providers, settings and
-the chat view.
+Browser control and userscripts are the built-in plugins, written against this same API. The core
+is the agent with its code mode, model providers, settings and the chat view.
 
 ## What a plugin can do
 
@@ -87,13 +90,13 @@ A handler that throws is reported to the user and does not stop the others.
 ## Background
 
 Work that must happen while the side panel is closed goes in a `background.ts` next to
-`index.ts`. It runs in the extension's service worker each time the worker starts, whether or not
+`index.ts`, listed in `background.ts` next to this file. It runs in the extension's service worker each time the worker starts, whether or not
 the plugin is enabled, so check `relay.enabled()` before acting. Add `chrome.*` listeners
 synchronously inside `setup`, so the event that woke the worker reaches them.
 
 ```ts
-// plugins/weather/background.ts
-import { defineBackgroundPlugin } from "@relay/sdk";
+// src/plugins/weather/background.ts
+import { defineBackgroundPlugin } from "../../core/plugin.ts";
 
 export default defineBackgroundPlugin({
   id: "weather",
@@ -110,5 +113,5 @@ The background half gets `relay.enabled()`, `relay.onEnabledChange(callback)` fo
 turns the plugin on or off, and the same `relay.storage` as the side-panel half. Use storage to
 share state between them.
 
-The built-in userscripts plugin (`src/plugins/userscripts/`) is a fuller example: its tools send
+The built-in userscripts plugin (`userscripts/`) is a fuller example: its tools send
 messages to its background half, which owns the saved scripts and Chrome's registrations.
