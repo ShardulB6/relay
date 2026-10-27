@@ -14,6 +14,7 @@ import {
   defineExtension,
   Harness,
   MemoryStorage,
+  type ConversationId,
 } from "@earendil-works/pi-durable";
 import { createStore } from "jotai";
 import { describe, expect, test, vi } from "vite-plus/test";
@@ -28,7 +29,7 @@ import { toPiTool } from "./tools.ts";
 const context = BACKGROUND_CONTEXT;
 
 /** A session on in-memory storage, wired to a scripted model, with the given plugins loaded. */
-async function setup(plugins: RelayPlugin[] = []) {
+async function setup(plugins: RelayPlugin[] = [], storage = new MemoryStorage()) {
   const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
   const models = createModels();
   models.setProvider(faux.provider);
@@ -45,7 +46,7 @@ async function setup(plugins: RelayPlugin[] = []) {
     notify: (message) => void notices.push(message),
   });
   await host.load(plugins, []);
-  const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
+  const harness = await Harness.open(storage, { models, registry }, context);
   const session = new AgentSession({ harness, host, models, store });
   await session.start();
 
@@ -487,6 +488,59 @@ describe("PluginHost", () => {
       await session.delete(second);
       expect(store.get(historyAtom)).toEqual([]);
       expect(session.conversationId).not.toBe(second);
+    });
+
+    test("overlapping opens show the last one, never one's transcript under another's id", async () => {
+      const { session, respond, send } = await setup();
+      respond([fauxText("ok")], [fauxText("ok")], [fauxText("ok")]);
+      const texts = new Map<ConversationId, string>();
+      for (const text of ["A", "B", "C"]) {
+        await session.reset();
+        await send(text);
+        texts.set(session.conversationId, text);
+      }
+      const [a, b] = [...texts.keys()];
+
+      const shownText = () =>
+        (session.view.entries.find((entry) => entry.kind === USER_ENTRY)?.data as { text: string })
+          ?.text;
+      const mismatches: (string | undefined)[] = [];
+      const off = session.onChange.on(() => {
+        if (shownText() !== texts.get(session.conversationId)) mismatches.push(shownText());
+      });
+      await Promise.all([session.open(a!), session.open(b!)]);
+      off();
+
+      expect(mismatches).toEqual([]);
+      expect(session.conversationId).toBe(b);
+      expect(shownText()).toBe("B");
+    });
+
+    test("deleting a conversation while its message is being stored keeps it deleted", async () => {
+      const storage = new MemoryStorage();
+      const { session, store, respond, send } = await setup([], storage);
+      respond([fauxText("ok")], [fauxText("ok")]);
+      await send("First");
+      const id = session.conversationId;
+
+      // Hold the next commit until the conversation has been deleted.
+      const commit = storage.commit.bind(storage);
+      const held = Promise.withResolvers<void>();
+      let holding = true;
+      storage.commit = async (...args) => {
+        if (holding) {
+          holding = false;
+          await held.promise;
+        }
+        return commit(...args);
+      };
+      const pending = session.prompt("Second");
+      await vi.waitFor(() => expect(holding).toBe(false));
+      const deleted = session.delete(id);
+      held.resolve();
+      await Promise.all([pending, deleted]);
+
+      expect(store.get(historyAtom).some((entry) => entry.id === id)).toBe(false);
     });
   });
 });

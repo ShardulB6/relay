@@ -108,6 +108,10 @@ export class AgentSession {
   #conversation?: Conversation;
   #view?: AttachedReplicatedState<ConversationView>;
   #events?: AgentEventStream;
+  /** Counts calls to `#show`; when they overlap, only the latest is shown. */
+  #shows = 0;
+  /** Deleted from the history; a message still being stored must not add them back. */
+  #deleted = new Set<ConversationId>();
   #deps: SessionDependencies;
 
   constructor(deps: SessionDependencies) {
@@ -205,7 +209,6 @@ export class AgentSession {
       { ownership: { kind: "ownerless" } },
       context,
     );
-    await conversationItem.setValue(conversation.id);
     this.error = undefined;
     await this.#show(conversation);
   }
@@ -216,7 +219,6 @@ export class AgentSession {
     const conversation = await this.#deps.harness.conversation(id, context);
     if (!conversation) throw new Error("That conversation no longer exists");
     await this.#open().abort(context);
-    await conversationItem.setValue(conversation.id);
     this.error = undefined;
     await this.#show(conversation);
   }
@@ -234,6 +236,7 @@ export class AgentSession {
    * pi-durable cannot delete a conversation, so its messages stay in storage.
    */
   async delete(id: ConversationId): Promise<void> {
+    this.#deleted.add(id);
     await this.#deps.store.set(historyAtom, (entries) =>
       entries.filter((entry) => entry.id !== id),
     );
@@ -250,24 +253,49 @@ export class AgentSession {
     return this.#conversation;
   }
 
+  /**
+   * Show `conversation` and remember it for the next start. Its view is loaded before anything
+   * switches, so the conversation, its transcript and its events always change together; when
+   * calls overlap (two quick clicks in the history), only the latest one is shown.
+   */
   async #show(conversation: Conversation) {
     const { harness, host } = this.#deps;
-    this.#view?.dispose();
-    await this.#events?.stop();
+    const show = ++this.#shows;
+    const view = await conversation.viewState(context);
+    let events: AgentEventStream;
+    try {
+      events = await watchEvents(harness, conversation.id, context);
+    } catch (error) {
+      view.dispose();
+      throw error;
+    }
+    if (show !== this.#shows) {
+      view.dispose();
+      await events.stop();
+      return;
+    }
 
+    const previous = { view: this.#view, events: this.#events };
     this.#conversation = conversation;
-    this.#view = await conversation.viewState(context);
-    this.#view.subscribe(() => this.onChange.emit());
-    this.#events = await watchEvents(harness, conversation.id, context);
-    this.#events.start(async (events) => {
-      for (const event of events) await host.notify(event);
+    this.#view = view;
+    this.#events = events;
+    // Written in show order, so the last conversation shown is the one stored.
+    const stored = conversationItem.setValue(conversation.id);
+    view.subscribe(() => this.onChange.emit());
+    events.start(async (batch) => {
+      for (const event of batch) await host.notify(event);
     });
     this.onChange.emit();
+
+    previous.view?.dispose();
+    await previous.events?.stop();
+    await stored;
   }
 
   /** Move the conversation to the top of the history, adding and naming it on its first message. */
   async #record(id: ConversationId, text: string) {
     const { store } = this.#deps;
+    if (this.#deleted.has(id)) return;
     const isNew = !store.get(historyAtom).some((entry) => entry.id === id);
     const title = fallbackTitle(text);
     await store.set(historyAtom, (entries) => {
