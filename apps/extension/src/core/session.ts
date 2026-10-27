@@ -25,6 +25,7 @@ import { storage } from "@wxt-dev/storage";
 import type { Store } from "jotai";
 
 import { Emitter } from "./events.ts";
+import { fallbackTitle, generateTitle, historyAtom } from "./history.ts";
 import type { PluginHost } from "./host.ts";
 import { settingsAtom, updateSettingsAtom } from "./settings.ts";
 
@@ -185,6 +186,7 @@ export class AgentSession {
         },
         context,
       );
+      await this.#record(conversation.id, text);
     } catch (error) {
       this.error = error instanceof Error ? error.message : String(error);
     } finally {
@@ -206,6 +208,36 @@ export class AgentSession {
     await conversationItem.setValue(conversation.id);
     this.error = undefined;
     await this.#show(conversation);
+  }
+
+  /** Show a conversation from the history. */
+  async open(id: ConversationId): Promise<void> {
+    if (id === this.conversationId) return;
+    const conversation = await this.#deps.harness.conversation(id, context);
+    if (!conversation) throw new Error("That conversation no longer exists");
+    await this.#open().abort(context);
+    await conversationItem.setValue(conversation.id);
+    this.error = undefined;
+    await this.#show(conversation);
+  }
+
+  async rename(id: ConversationId, title: string): Promise<void> {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    await this.#deps.store.set(historyAtom, (entries) =>
+      entries.map((entry) => (entry.id === id ? { ...entry, title: trimmed } : entry)),
+    );
+  }
+
+  /**
+   * Remove a conversation from the history, and start a new one if it is the one shown.
+   * pi-durable cannot delete a conversation, so its messages stay in storage.
+   */
+  async delete(id: ConversationId): Promise<void> {
+    await this.#deps.store.set(historyAtom, (entries) =>
+      entries.filter((entry) => entry.id !== id),
+    );
+    if (id === this.conversationId) await this.reset();
   }
 
   async setModel(provider: string, id: string): Promise<void> {
@@ -231,6 +263,42 @@ export class AgentSession {
       for (const event of events) await host.notify(event);
     });
     this.onChange.emit();
+  }
+
+  /** Move the conversation to the top of the history, adding and naming it on its first message. */
+  async #record(id: ConversationId, text: string) {
+    const { store } = this.#deps;
+    const isNew = !store.get(historyAtom).some((entry) => entry.id === id);
+    const title = fallbackTitle(text);
+    await store.set(historyAtom, (entries) => {
+      const existing = entries.find((entry) => entry.id === id);
+      const entry = { id, title: existing?.title ?? title, updatedAt: Date.now() };
+      return [entry, ...entries.filter((other) => other.id !== id)];
+    });
+    if (isNew && text.trim()) void this.#name(id, text, title);
+  }
+
+  /** Replace a conversation's placeholder title with one the title model writes. */
+  async #name(id: ConversationId, text: string, placeholder: string) {
+    const { models, store } = this.#deps;
+    const selected = store.get(settingsAtom).titleModel;
+    const model = selected && models.getModel(selected.provider, selected.id);
+    if (!model) return;
+    try {
+      // Only a model the provider's credential is served, as in the model picker.
+      const served = await models.getAvailable(model.provider);
+      if (!served.some((candidate) => candidate.id === model.id)) return;
+      const title = await generateTitle(models, model, text);
+      if (!title) return;
+      // Unless the user renamed it meanwhile.
+      await store.set(historyAtom, (entries) =>
+        entries.map((entry) =>
+          entry.id === id && entry.title === placeholder ? { ...entry, title } : entry,
+        ),
+      );
+    } catch (error) {
+      console.error("[relay] Naming the conversation failed", error);
+    }
   }
 
   /** Store the model and thinking level on the conversation, when they changed. */

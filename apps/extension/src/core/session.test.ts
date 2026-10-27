@@ -16,8 +16,9 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { createStore } from "jotai";
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test, vi } from "vite-plus/test";
 
+import { historyAtom } from "./history.ts";
 import { PluginHost } from "./host.ts";
 import { definePlugin, defineTool, type RelayAPI, type RelayPlugin } from "./plugin.ts";
 import { AgentSession, coreExtension, USER_ENTRY } from "./session.ts";
@@ -413,5 +414,79 @@ describe("PluginHost", () => {
       ["broken", true, "bad setup", false],
       ["good", true, undefined, true],
     ]);
+  });
+
+  describe("history", () => {
+    test("lists conversations by last message, named after the first one", async () => {
+      const { session, store, respond, send } = await setup();
+      respond([fauxText("ok")], [fauxText("ok")], [fauxText("ok")]);
+
+      await send("Plan a trip to Lisbon\nwith details");
+      const first = session.conversationId;
+      await session.reset();
+      await send("Compare laptops");
+      expect(store.get(historyAtom).map((entry) => entry.title)).toEqual([
+        "Compare laptops",
+        "Plan a trip to Lisbon",
+      ]);
+
+      await session.open(first);
+      await send("And hotels?");
+      expect(store.get(historyAtom).map((entry) => entry.title)).toEqual([
+        "Plan a trip to Lisbon",
+        "Compare laptops",
+      ]);
+      expect(session.conversationId).toBe(first);
+    });
+
+    test("names a new conversation with the title model", async () => {
+      const { store, models, respond, send } = await setup();
+      const titler = fauxProvider({ provider: "titler", models: [{ id: "small" }] });
+      models.setProvider(titler.provider);
+      titler.setResponses([fauxAssistantMessage(fauxText('"Lisbon trip plan."'))]);
+      await store.set(updateSettingsAtom, { titleModel: { provider: "titler", id: "small" } });
+      respond([fauxText("ok")]);
+
+      await send("Plan a trip to Lisbon");
+
+      await vi.waitFor(() => expect(store.get(historyAtom)[0]?.title).toBe("Lisbon trip plan"));
+      expect(titler.state.callCount).toBe(1);
+    });
+
+    test("keeps the first message as the title when the title model fails", async () => {
+      const { store, models, respond, send } = await setup();
+      const titler = fauxProvider({ provider: "titler", models: [{ id: "small" }] });
+      models.setProvider(titler.provider);
+      titler.setResponses([fauxAssistantMessage([], { stopReason: "error" })]);
+      await store.set(updateSettingsAtom, { titleModel: { provider: "titler", id: "small" } });
+      respond([fauxText("ok")]);
+
+      await send("Plan a trip to Lisbon");
+
+      await vi.waitFor(() => expect(titler.state.callCount).toBe(1));
+      expect(store.get(historyAtom)[0]?.title).toBe("Plan a trip to Lisbon");
+    });
+
+    test("renames and deletes conversations; deleting the open one starts another", async () => {
+      const { session, store, respond, send } = await setup();
+      respond([fauxText("ok")], [fauxText("ok")]);
+      await send("First");
+      const first = session.conversationId;
+      await session.reset();
+      await send("Second");
+      const second = session.conversationId;
+
+      await session.rename(first, "  Renamed  ");
+      await session.rename(first, "   ");
+      expect(store.get(historyAtom).find((entry) => entry.id === first)?.title).toBe("Renamed");
+
+      await session.delete(first);
+      expect(store.get(historyAtom).map((entry) => entry.id)).toEqual([second]);
+      expect(session.conversationId).toBe(second);
+
+      await session.delete(second);
+      expect(store.get(historyAtom)).toEqual([]);
+      expect(session.conversationId).not.toBe(second);
+    });
   });
 });
