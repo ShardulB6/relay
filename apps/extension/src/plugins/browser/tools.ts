@@ -206,26 +206,33 @@ interface UploadedFile {
 
 /**
  * Put `file` into the file upload field at `target`, as if the user had picked it. The field is
- * often hidden behind a button, so `target` may also be its label, or an element in the same
- * section of the form. Returns an error message when no field is found.
+ * often hidden behind a button, so `target` may also be its label, or an element beside it: the
+ * one upload field within a few levels of `target`, never one further away, in another form.
+ * Returns an error message when there is no such field, or several.
  *
  * Runs inside the page (serialized by `evaluate`), so it must stay self-contained.
  */
 export function uploadInPage(target: Element, file: UploadedFile): string | undefined {
   const isFileInput = (el: unknown): el is HTMLInputElement =>
     el instanceof HTMLInputElement && el.type === "file";
-  let input: Element | null | undefined = isFileInput(target)
+  let input = isFileInput(target)
     ? target
-    : target instanceof HTMLLabelElement
+    : target instanceof HTMLLabelElement && isFileInput(target.control)
       ? target.control
-      : target.querySelector('input[type="file"]');
-  // The closest section of the page with one upload field, but not a section with several.
-  for (let el = target.parentElement; !isFileInput(input) && el; el = el.parentElement) {
-    const found = el.querySelectorAll('input[type="file"]');
-    if (found.length > 1) break;
-    input = found[0];
+      : undefined;
+  const LEVELS = 3;
+  let scope: Element | null = target;
+  for (let level = 0; !input && scope && level <= LEVELS; level++) {
+    const found = scope.querySelectorAll('input[type="file"]');
+    if (found.length > 1) {
+      return 'Several file upload fields are there. Target the right <input type="file"> with a selector.';
+    }
+    if (found.length === 1) input = found[0] as HTMLInputElement;
+    // Not past the form, whose other upload fields are not this one's.
+    if (scope instanceof HTMLFormElement || scope === document.body) break;
+    scope = scope.parentElement;
   }
-  if (!isFileInput(input)) {
+  if (!input) {
     return 'No file upload field there. Target the <input type="file"> itself; it is often hidden, so find it with page_evaluate and pass a selector.';
   }
   const transfer = new DataTransfer();

@@ -260,27 +260,32 @@ export class AgentSession {
         ...(await this.#deps.host.beforeAgentStart(text)),
       ];
       if (!current()) return;
-      // Before the message, so a tool the agent calls for it finds the files.
-      await this.#deps.attachments.save(
+      // Before the message, so a tool the agent calls for it finds the files. The model gets the
+      // names they are stored under, which differ when one is taken.
+      const names = await this.#deps.attachments.save(
         conversation.id,
         documents.map((document) => document.file),
       );
+      // Deleted while they were being stored: nothing else would remove them.
+      if (this.#deleted.has(conversation.id)) await this.#deps.attachments.delete(conversation.id);
+      if (!current()) return;
+      const stored = documents.map((document, i) => ({ ...document, name: names[i]! }));
       await conversation.submit(
         {
           type: "input",
-          content: userContent(ambient, text, images, documents),
+          content: userContent(ambient, text, images, stored),
           whenBusy: "steer",
           entry: {
             kind: USER_ENTRY,
             data: {
               text,
-              documents: documents.map(({ name, pages }) => ({ name, pages })),
+              documents: stored.map(({ name, pages }) => ({ name, pages })),
             } satisfies UserEntryData,
           },
         },
         context,
       );
-      await this.#record(conversation.id, text.trim() || documents[0]?.name || "");
+      await this.#record(conversation.id, text.trim() || stored[0]?.name || "");
     } catch (error) {
       this.error = error instanceof Error ? error.message : String(error);
     } finally {

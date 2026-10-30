@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vite-plus/test";
+import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 
 import type { AttachedFiles } from "../../core/plugin.ts";
 import { AttachedTabs, detachedError } from "./tabs.ts";
@@ -215,4 +215,83 @@ test("page_upload asks for the file when the user attached none", async () => {
     "has not attached any files",
   );
   expect(web.attach).not.toHaveBeenCalled();
+});
+
+describe("uploadInPage", () => {
+  /** Just enough of the DOM for uploadInPage. */
+  class Element {
+    parentElement: Element | null = null;
+    children: Element[] = [];
+    constructor(...children: Element[]) {
+      for (const child of children) {
+        child.parentElement = this;
+        this.children.push(child);
+      }
+    }
+    querySelectorAll(): Element[] {
+      return this.children.flatMap((child) => [
+        ...(child instanceof Input ? [child] : []),
+        ...child.querySelectorAll(),
+      ]);
+    }
+  }
+  class Input extends Element {
+    type = "file";
+    files: File[] = [];
+    events: string[] = [];
+    dispatchEvent(event: Event) {
+      this.events.push(event.type);
+    }
+  }
+  class Label extends Element {
+    control: Element | null = null;
+  }
+  class Form extends Element {}
+  class Transfer {
+    files: File[] = [];
+    items = { add: (file: File) => void this.files.push(file) };
+  }
+
+  const file = { name: "resume.pdf", type: "application/pdf", data: btoa("%PDF") };
+  const upload = (target: Element) => uploadInPage(target as never, file);
+
+  function page(...children: Element[]) {
+    const body = new Element(...children);
+    vi.stubGlobal("HTMLInputElement", Input);
+    vi.stubGlobal("HTMLLabelElement", Label);
+    vi.stubGlobal("HTMLFormElement", Form);
+    vi.stubGlobal("DataTransfer", Transfer);
+    vi.stubGlobal("document", { body });
+  }
+
+  test("fills the hidden field beside the button that opens it", async () => {
+    const button = new Element();
+    const input = new Input();
+    page(new Form(new Element(new Element(button), input)));
+    expect(upload(button)).toBeUndefined();
+    expect(input.files.map((picked) => picked.name)).toEqual(["resume.pdf"]);
+    expect(await input.files[0]!.text()).toBe("%PDF");
+    expect(input.events).toEqual(["input", "change"]);
+  });
+
+  test("fills the field a label is for", () => {
+    const input = new Input();
+    const label = new Label();
+    label.control = input;
+    page(new Form(label), new Form(input));
+    expect(upload(label)).toBeUndefined();
+    expect(input.files).toHaveLength(1);
+  });
+
+  test("never reaches another form's field, or guesses between several", () => {
+    const button = new Element();
+    const elsewhere = new Input();
+    page(new Form(new Element(button)), new Form(elsewhere));
+    expect(upload(button)).toMatch("No file upload field there");
+    expect(elsewhere.files).toHaveLength(0);
+
+    const between = new Element();
+    page(new Form(new Element(between, new Input(), new Input())));
+    expect(upload(between)).toMatch("Several file upload fields");
+  });
 });
