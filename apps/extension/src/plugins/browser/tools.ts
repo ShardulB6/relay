@@ -1,6 +1,7 @@
 import { Type, type ImageContent, type TSchema } from "@earendil-works/pi-ai";
 import type {
   ElementHandle,
+  Keyboard,
   KeyInput,
   Page,
 } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
@@ -72,20 +73,41 @@ async function attach(tabs: AttachedTabs, tabId: number, signal: AbortSignal): P
     return await tabs.page(tabId, signal);
   } catch (error) {
     if (signal.aborted) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    if (/different extension/i.test(message)) {
+      throw new Error(
+        `Tab ${tabId} cannot be controlled: another extension (often a password manager or autofill tool) has its own popup open inside the page, which Chrome does not allow Relay to control. Do not retry: ask the user to close that popup or turn the extension off for this site.`,
+      );
+    }
     throw new Error(
-      `Tab ${tabId} cannot be controlled (${error instanceof Error ? error.message : String(error)}). Open a regular page with tools.tabs_open({ url }).`,
+      `Tab ${tabId} cannot be controlled (${message}). Open a regular page with tools.tabs_open({ url }).`,
     );
   }
 }
 
-async function page(tabs: AttachedTabs, signal: AbortSignal, tabId?: number): Promise<Page> {
+/**
+ * Run `action` on the tab's page. Its signal also aborts when Chrome detaches from the tab, and
+ * an action that fails after that reports why the tab was lost.
+ */
+async function withPage<T>(
+  tabs: AttachedTabs,
+  signal: AbortSignal,
+  tabId: number | undefined,
+  action: (target: Page, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   const id = tabId ?? (await activeTabId());
   // Checked before attaching, and again after: the tab may have navigated since it was attached.
   const tab = await chrome.tabs.get(id);
   for (const url of [tab.url, tab.pendingUrl]) if (url) assertControllable(url);
   const target = await attach(tabs, id, signal);
   assertControllable(target.url());
-  return target;
+  const lost = tabs.lost(id);
+  try {
+    return await action(target, AbortSignal.any([signal, lost]));
+  } catch (error) {
+    if (lost.aborted && !signal.aborted) throw lost.reason;
+    throw error;
+  }
 }
 
 async function element(
@@ -109,25 +131,92 @@ async function element(
   throw new Error(selector ? `No element matches ${selector}.` : "Pass a ref or a selector.");
 }
 
+/**
+ * Typing a line break into a single-line field presses Enter, which submits its form. The field
+ * could not hold the line break anyway.
+ */
+async function assertFits(handle: ElementHandle<Element>, text: string): Promise<void> {
+  if (!/[\r\n]/.test(text)) return;
+  if (await handle.evaluate((el) => el instanceof HTMLInputElement)) {
+    throw new Error(
+      "This is a single-line field: typing a line break into it presses Enter, which can submit the form. Join the lines with a separator instead, and use page_press to press Enter on purpose.",
+    );
+  }
+}
+
+const MODIFIERS = new Set(["Alt", "Control", "Meta", "Shift"]);
+/**
+ * Editing shortcuts Chrome on macOS only runs when CDP names their command, by modifiers (in
+ * Alt, Control, Meta, Shift order) and key.
+ */
+const MAC_COMMANDS: Record<string, string> = {
+  "Meta+a": "selectAll",
+  "Meta+c": "copy",
+  "Meta+x": "cut",
+  "Meta+v": "paste",
+  "Meta+z": "undo",
+  "Meta+Shift+z": "redo",
+  "Meta+Backspace": "deleteToBeginningOfLine",
+  "Meta+Delete": "deleteToEndOfLine",
+  "Alt+Backspace": "deleteWordBackward",
+  "Alt+Delete": "deleteWordForward",
+  "Meta+ArrowLeft": "moveToBeginningOfLine",
+  "Meta+ArrowRight": "moveToEndOfLine",
+  "Meta+ArrowUp": "moveToBeginningOfDocument",
+  "Meta+ArrowDown": "moveToEndOfDocument",
+  "Alt+ArrowLeft": "moveWordLeft",
+  "Alt+ArrowRight": "moveWordRight",
+  "Meta+Shift+ArrowLeft": "moveToBeginningOfLineAndModifySelection",
+  "Meta+Shift+ArrowRight": "moveToEndOfLineAndModifySelection",
+  "Meta+Shift+ArrowUp": "moveToBeginningOfDocumentAndModifySelection",
+  "Meta+Shift+ArrowDown": "moveToEndOfDocumentAndModifySelection",
+  "Alt+Shift+ArrowLeft": "moveWordLeftAndModifySelection",
+  "Alt+Shift+ArrowRight": "moveWordRightAndModifySelection",
+};
+
+/** Press a key or a combination such as "Control+A", "ControlOrMeta+A" or "Shift+Tab". */
+async function pressKeys(keyboard: Keyboard, combo: string): Promise<void> {
+  const parts = combo.split("+");
+  // A "+" key splits into two empty parts: "Control++" is Control and "+".
+  if (combo.endsWith("+")) parts.splice(-2, 2, "+");
+  const key = parts.pop() as KeyInput;
+  const mac = navigator.platform.startsWith("Mac");
+  const modifiers = parts.map((part) => {
+    const modifier = part === "ControlOrMeta" ? (mac ? "Meta" : "Control") : part;
+    if (!MODIFIERS.has(modifier)) throw new Error(`Unknown modifier "${part}" in "${combo}".`);
+    return modifier as KeyInput;
+  });
+  const command = mac
+    ? MAC_COMMANDS[[...modifiers.toSorted(), key.length === 1 ? key.toLowerCase() : key].join("+")]
+    : undefined;
+  for (const modifier of modifiers) await keyboard.down(modifier);
+  try {
+    await keyboard.press(key, command ? { commands: [command] } : {});
+  } finally {
+    for (const modifier of modifiers.toReversed()) await keyboard.up(modifier);
+  }
+}
+
 /** Run `action` on the targeted element, optionally waiting for the navigation it causes. */
-async function act<T>(
+function act<T>(
   tabs: AttachedTabs,
   input: { ref?: string; selector?: string; tabId?: number; navigation?: boolean },
   signal: AbortSignal,
-  action: (handle: ElementHandle<Element>, target: Page) => Promise<T>,
+  action: (handle: ElementHandle<Element>, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  const target = await page(tabs, signal, input.tabId);
-  const handle = await element(target, input, signal);
-  try {
-    if (!input.navigation) return await action(handle, target);
-    const [, result] = await Promise.all([
-      target.waitForNavigation({ signal }),
-      action(handle, target),
-    ]);
-    return result;
-  } finally {
-    await handle.dispose();
-  }
+  return withPage(tabs, signal, input.tabId, async (target, signal) => {
+    const handle = await element(target, input, signal);
+    try {
+      if (!input.navigation) return await action(handle, signal);
+      const [, result] = await Promise.all([
+        target.waitForNavigation({ signal }),
+        action(handle, signal),
+      ]);
+      return result;
+    } finally {
+      await handle.dispose();
+    }
+  });
 }
 
 /** The tools scripts use to inspect and control the user's tabs. */
@@ -193,8 +282,8 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         maxChars: Type.Optional(Type.Integer({ description: "Default 12000." })),
         tabId: TabId,
       }),
-      execute: async ({ tabId, ...options }, { signal }) =>
-        (await page(tabs, signal, tabId)).evaluate(snapshotInPage, options),
+      execute: ({ tabId, ...options }, { signal }) =>
+        withPage(tabs, signal, tabId, (target) => target.evaluate(snapshotInPage, options)),
     }),
     scriptTool({
       name: "page_goto",
@@ -203,9 +292,10 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       returns: Type.Object({ url: Type.String(), title: Type.String() }),
       execute: async ({ url, tabId }, { signal }) => {
         assertControllable(url);
-        const target = await page(tabs, signal, tabId);
-        await target.goto(url, { signal });
-        return { url: target.url(), title: await target.title() };
+        return withPage(tabs, signal, tabId, async (target, signal) => {
+          await target.goto(url, { signal });
+          return { url: target.url(), title: await target.title() };
+        });
       },
     }),
     scriptTool({
@@ -219,27 +309,40 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       description: "Replace the value of a text field, select, or contenteditable element.",
       parameters: Type.Object({ ...Target, text: Type.String() }),
       execute: (input, { signal }) =>
-        act(tabs, input, signal, (handle) => handle.asLocator().fill(input.text)),
+        act(tabs, input, signal, async (handle, signal) => {
+          await assertFits(handle, input.text);
+          await handle.asLocator().fill(input.text, { signal });
+        }),
     }),
     scriptTool({
       name: "page_type",
       description: "Type text into an element, after its current value.",
       parameters: Type.Object({ ...Target, text: Type.String() }),
-      execute: (input, { signal }) => act(tabs, input, signal, (handle) => handle.type(input.text)),
+      execute: (input, { signal }) =>
+        act(tabs, input, signal, async (handle) => {
+          await assertFits(handle, input.text);
+          await handle.type(input.text);
+        }),
     }),
     scriptTool({
       name: "page_press",
       description:
-        'Press a key such as "Enter", "Tab" or "ArrowDown" on an element, or on the focused element when no target is given.',
+        'Press a key such as "Enter", "Tab" or "ArrowDown", or a combination such as "ControlOrMeta+A" (Command on macOS, Control elsewhere), on an element, or on the focused element when no target is given.',
       parameters: Type.Object({ ...Target, key: Type.String(), navigation: Navigation }),
-      execute: async (input, { signal }) => {
-        const key = input.key as KeyInput;
+      execute: (input, { signal }) => {
         if (input.ref || input.selector) {
-          return act(tabs, input, signal, (handle) => handle.press(key));
+          return act(tabs, input, signal, async (handle) => {
+            await handle.focus();
+            await pressKeys(handle.frame.page().keyboard, input.key);
+          });
         }
-        const target = await page(tabs, signal, input.tabId);
-        if (!input.navigation) return target.keyboard.press(key);
-        await Promise.all([target.waitForNavigation({ signal }), target.keyboard.press(key)]);
+        return withPage(tabs, signal, input.tabId, async (target, signal) => {
+          if (!input.navigation) return pressKeys(target.keyboard, input.key);
+          await Promise.all([
+            target.waitForNavigation({ signal }),
+            pressKeys(target.keyboard, input.key),
+          ]);
+        });
       },
     }),
     scriptTool({
@@ -262,8 +365,8 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         "Evaluate a JavaScript expression in the page and return its JSON value. Promises are awaited. Use an IIFE for statements: (() => { ... })().",
       parameters: Type.Object({ expression: Type.String(), tabId: TabId }),
       returns: Type.Unknown(),
-      execute: async ({ expression, tabId }, { signal }) =>
-        (await page(tabs, signal, tabId)).evaluate(expression),
+      execute: ({ expression, tabId }, { signal }) =>
+        withPage(tabs, signal, tabId, (target) => target.evaluate(expression)),
     }),
     scriptTool({
       name: "page_wait_for",
@@ -275,18 +378,18 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         timeoutMs: Type.Optional(Type.Integer()),
         tabId: TabId,
       }),
-      execute: async ({ selector, navigation, timeoutMs, tabId }, { signal }) => {
-        const target = await page(tabs, signal, tabId);
-        if (selector) {
-          await (
-            await target.waitForSelector(selector, { visible: true, timeout: timeoutMs, signal })
-          )?.dispose();
-        } else if (navigation) {
-          await target.waitForNavigation({ timeout: timeoutMs, signal });
-        } else {
-          throw new Error("Pass a selector or navigation: true.");
-        }
-      },
+      execute: ({ selector, navigation, timeoutMs, tabId }, { signal }) =>
+        withPage(tabs, signal, tabId, async (target, signal) => {
+          if (selector) {
+            await (
+              await target.waitForSelector(selector, { visible: true, timeout: timeoutMs, signal })
+            )?.dispose();
+          } else if (navigation) {
+            await target.waitForNavigation({ timeout: timeoutMs, signal });
+          } else {
+            throw new Error("Pass a selector or navigation: true.");
+          }
+        }),
     }),
     scriptTool({
       name: "page_screenshot",
@@ -294,22 +397,22 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         "Capture the viewport, the full page, or one element, as an image block. Show it to yourself with image(block). Prefer page_snapshot() or page_evaluate() for reading text.",
       parameters: Type.Object({ ...Target, fullPage: Type.Optional(Type.Boolean()) }),
       returns: Image,
-      execute: async ({ ref, selector, tabId, fullPage }, { signal }): Promise<ImageContent> => {
-        const target = await page(tabs, signal, tabId);
-        const options = { type: "jpeg", quality: 70, encoding: "base64" } as const;
-        let data: string;
-        if (ref || selector) {
-          const handle = await element(target, { ref, selector }, signal);
-          try {
-            data = await handle.screenshot(options);
-          } finally {
-            await handle.dispose();
+      execute: ({ ref, selector, tabId, fullPage }, { signal }): Promise<ImageContent> =>
+        withPage(tabs, signal, tabId, async (target, signal) => {
+          const options = { type: "jpeg", quality: 70, encoding: "base64" } as const;
+          let data: string;
+          if (ref || selector) {
+            const handle = await element(target, { ref, selector }, signal);
+            try {
+              data = await handle.screenshot(options);
+            } finally {
+              await handle.dispose();
+            }
+          } else {
+            data = await target.screenshot({ ...options, fullPage });
           }
-        } else {
-          data = await target.screenshot({ ...options, fullPage });
-        }
-        return { type: "image", data, mimeType: "image/jpeg" };
-      },
+          return { type: "image", data, mimeType: "image/jpeg" };
+        }),
     }),
     scriptTool({
       name: "sleep",

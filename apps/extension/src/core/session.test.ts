@@ -352,6 +352,25 @@ describe("AgentSession", () => {
       });
     });
 
+    test("asks a question without options for an answer the user types", async () => {
+      const { session, harness, respond, requests } = await setup();
+      const gpa: Question = { header: "GPA", question: "What is your GPA?", options: [] };
+      respond(
+        [fauxToolCall("ask_user", { questions: [gpa] }), { stopReason: "toolUse" }],
+        [fauxText("Entered")],
+      );
+
+      await session.prompt("Fill the form");
+      await vi.waitFor(() => expect(session.questions).toBeDefined());
+      session.questions!.answer([{ question: "What is your GPA?", answers: ["2.81"] }]);
+      await harness.waitForIdle(context);
+
+      expect(lastToolResult(requests[1]!.messages)).toMatchObject({
+        isError: false,
+        content: [{ type: "text", text: "The user answered:\n- What is your GPA?\n  2.81" }],
+      });
+    });
+
     test("tells the model when the user dismissed the questions", async () => {
       const { session, harness, respond, requests } = await setup();
       respond(
