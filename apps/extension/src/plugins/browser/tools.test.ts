@@ -169,4 +169,10 @@ test("page_press holds the modifiers of a key combination", async () => {
   await web.run("page_press", { key: "ControlOrMeta+a" });
   expect(web.keyboard.down).toHaveBeenLastCalledWith("Meta");
   expect(web.keyboard.press).toHaveBeenLastCalledWith("a", { commands: ["selectAll"] });
+  await web.run("page_press", { key: "Shift+ControlOrMeta+Z" });
+  expect(web.keyboard.press).toHaveBeenLastCalledWith("Z", { commands: ["redo"] });
+  await web.run("page_press", { key: "Meta+Backspace" });
+  expect(web.keyboard.press).toHaveBeenLastCalledWith("Backspace", {
+    commands: ["deleteToBeginningOfLine"],
+  });
 });

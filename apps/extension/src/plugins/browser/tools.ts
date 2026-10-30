@@ -145,13 +145,33 @@ async function assertFits(handle: ElementHandle<Element>, text: string): Promise
 }
 
 const MODIFIERS = new Set(["Alt", "Control", "Meta", "Shift"]);
-/** Editing shortcuts Chrome on macOS only runs when CDP names their command. */
+/**
+ * Editing shortcuts Chrome on macOS only runs when CDP names their command, by modifiers (in
+ * Alt, Control, Meta, Shift order) and key.
+ */
 const MAC_COMMANDS: Record<string, string> = {
-  a: "selectAll",
-  c: "copy",
-  x: "cut",
-  v: "paste",
-  z: "undo",
+  "Meta+a": "selectAll",
+  "Meta+c": "copy",
+  "Meta+x": "cut",
+  "Meta+v": "paste",
+  "Meta+z": "undo",
+  "Meta+Shift+z": "redo",
+  "Meta+Backspace": "deleteToBeginningOfLine",
+  "Meta+Delete": "deleteToEndOfLine",
+  "Alt+Backspace": "deleteWordBackward",
+  "Alt+Delete": "deleteWordForward",
+  "Meta+ArrowLeft": "moveToBeginningOfLine",
+  "Meta+ArrowRight": "moveToEndOfLine",
+  "Meta+ArrowUp": "moveToBeginningOfDocument",
+  "Meta+ArrowDown": "moveToEndOfDocument",
+  "Alt+ArrowLeft": "moveWordLeft",
+  "Alt+ArrowRight": "moveWordRight",
+  "Meta+Shift+ArrowLeft": "moveToBeginningOfLineAndModifySelection",
+  "Meta+Shift+ArrowRight": "moveToEndOfLineAndModifySelection",
+  "Meta+Shift+ArrowUp": "moveToBeginningOfDocumentAndModifySelection",
+  "Meta+Shift+ArrowDown": "moveToEndOfDocumentAndModifySelection",
+  "Alt+Shift+ArrowLeft": "moveWordLeftAndModifySelection",
+  "Alt+Shift+ArrowRight": "moveWordRightAndModifySelection",
 };
 
 /** Press a key or a combination such as "Control+A", "ControlOrMeta+A" or "Shift+Tab". */
@@ -166,10 +186,9 @@ async function pressKeys(keyboard: Keyboard, combo: string): Promise<void> {
     if (!MODIFIERS.has(modifier)) throw new Error(`Unknown modifier "${part}" in "${combo}".`);
     return modifier as KeyInput;
   });
-  const command =
-    mac && modifiers.length === 1 && modifiers[0] === "Meta"
-      ? MAC_COMMANDS[key.toLowerCase()]
-      : undefined;
+  const command = mac
+    ? MAC_COMMANDS[[...modifiers.toSorted(), key.length === 1 ? key.toLowerCase() : key].join("+")]
+    : undefined;
   for (const modifier of modifiers) await keyboard.down(modifier);
   try {
     await keyboard.press(key, command ? { commands: [command] } : {});
