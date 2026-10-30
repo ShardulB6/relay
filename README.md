@@ -34,7 +34,7 @@ An AI agent in your browser's sidebar, built to be extended. Relay follows the d
 
 ## Getting started
 
-Requirements: Node, pnpm, and a Chromium-family browser (Chrome 138 or newer).
+Requirements: Node, pnpm, and a Chromium-family browser (Chrome 140 or newer).
 
 ```bash
 pnpm install
