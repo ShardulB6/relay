@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-import { AttachedTabs } from "./tabs.ts";
+import { AttachedTabs, detachedError } from "./tabs.ts";
 import { browserTools } from "./tools.ts";
 
 const { connectTab } = vi.hoisted(() => ({ connectTab: vi.fn() }));
@@ -18,13 +18,27 @@ const RELAY_PAGE = "chrome-extension://relay/sidepanel.html";
 
 /** The browser tools over one tab at `url`, whose page has navigated to `pageUrl`. */
 function harness(url: string, pageUrl = url) {
+  const keyboard = { down: vi.fn(), press: vi.fn(), up: vi.fn() };
+  const fill = vi.fn();
+  // An <input>, as far as the tools can tell.
+  const handle = {
+    evaluate: vi.fn(async () => true),
+    asLocator: () => ({ fill }),
+    type: vi.fn(),
+    focus: vi.fn(),
+    dispose: vi.fn(),
+    frame: { page: () => ({ keyboard }) },
+  };
   const page = {
     url: () => pageUrl,
     evaluate: vi.fn(async () => "evaluated"),
     goto: vi.fn(async () => null),
+    waitForSelector: vi.fn(async (_selector: string, _options: { signal: AbortSignal }) => handle),
+    keyboard,
   };
-  const attach = vi.fn(async () => page);
-  const tabs = { page: attach } as unknown as AttachedTabs;
+  const attach = vi.fn<(tabId: number, signal: AbortSignal) => Promise<unknown>>(async () => page);
+  const lost = new AbortController();
+  const tabs = { page: attach, lost: () => lost.signal } as unknown as AttachedTabs;
   vi.stubGlobal("chrome", {
     tabs: {
       get: vi.fn(async () => ({ id: 1, url })),
@@ -35,7 +49,7 @@ function harness(url: string, pageUrl = url) {
   const tools = new Map(browserTools(tabs).map((tool) => [tool.name, tool]));
   const run = (name: string, args: unknown) =>
     tools.get(name)!.execute(args as never, { signal: new AbortController().signal });
-  return { run, page, attach };
+  return { run, page, handle, fill, keyboard, attach, lost };
 }
 
 test("scripts cannot control Relay's own pages, which can read its credentials", async () => {
@@ -94,4 +108,65 @@ test("a tool stopped before it attached does not attach after Stop detached ever
 
   await expect(running).rejects.toThrow("Stopped");
   expect(connectTab).not.toHaveBeenCalled();
+});
+
+test("an action on a tab Chrome detaches from fails at once with the reason", async () => {
+  const web = harness("https://example.com/");
+  // Puppeteer would keep waiting for the selector on the detached tab until its own timeout.
+  web.page.waitForSelector.mockImplementationOnce(
+    (_selector, { signal }) =>
+      new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+  );
+  const waiting = web.run("page_wait_for", { selector: "#email" });
+  await vi.waitFor(() => expect(web.page.waitForSelector).toHaveBeenCalled());
+  web.lost.abort(detachedError(1, "target_closed"));
+  await expect(waiting).rejects.toThrow("another extension");
+});
+
+test("a tab showing another extension's popup is reported as such", async () => {
+  const web = harness("https://example.com/");
+  web.attach.mockRejectedValue(
+    new Error("Cannot access a chrome-extension:// URL of different extension"),
+  );
+  await expect(web.run("page_snapshot", {})).rejects.toThrow("ask the user to close that popup");
+});
+
+test("a line break is never typed into a single-line field, where it would submit the form", async () => {
+  const web = harness("https://example.com/");
+  const links = "https://github.com/me\nhttps://linkedin.com/in/me";
+  await expect(web.run("page_fill", { selector: "#links", text: links })).rejects.toThrow(
+    "single-line field",
+  );
+  await expect(web.run("page_type", { selector: "#links", text: links })).rejects.toThrow(
+    "single-line field",
+  );
+  expect(web.fill).not.toHaveBeenCalled();
+  expect(web.handle.type).not.toHaveBeenCalled();
+
+  await web.run("page_fill", { selector: "#links", text: "https://github.com/me" });
+  expect(web.fill).toHaveBeenCalledOnce();
+  // A multi-line field takes line breaks.
+  web.handle.evaluate.mockResolvedValue(false);
+  await web.run("page_fill", { selector: "#bio", text: links });
+  expect(web.fill).toHaveBeenLastCalledWith(links, expect.anything());
+});
+
+test("page_press holds the modifiers of a key combination", async () => {
+  vi.stubGlobal("navigator", { platform: "Linux x86_64" });
+  const web = harness("https://example.com/");
+  await web.run("page_press", { selector: "#deadline", key: "ControlOrMeta+A" });
+  expect(web.handle.focus).toHaveBeenCalled();
+  expect(web.keyboard.down).toHaveBeenCalledWith("Control");
+  expect(web.keyboard.press).toHaveBeenCalledWith("A", {});
+  expect(web.keyboard.up).toHaveBeenCalledWith("Control");
+
+  await web.run("page_press", { key: "Control++" });
+  expect(web.keyboard.press).toHaveBeenLastCalledWith("+", {});
+  await expect(web.run("page_press", { key: "Ctrl+A" })).rejects.toThrow('Unknown modifier "Ctrl"');
+
+  // Chrome on macOS runs editing shortcuts only when they name their command.
+  vi.stubGlobal("navigator", { platform: "MacIntel" });
+  await web.run("page_press", { key: "ControlOrMeta+a" });
+  expect(web.keyboard.down).toHaveBeenLastCalledWith("Meta");
+  expect(web.keyboard.press).toHaveBeenLastCalledWith("a", { commands: ["selectAll"] });
 });
