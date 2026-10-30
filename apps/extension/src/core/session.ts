@@ -24,6 +24,7 @@ import {
 import { storage } from "@wxt-dev/storage";
 import type { Store } from "jotai";
 
+import type { Attachments } from "./attachments.ts";
 import { Emitter } from "./events.ts";
 import { fallbackTitle, generateTitle, historyAtom } from "./history.ts";
 import type { PluginHost } from "./host.ts";
@@ -92,11 +93,15 @@ export interface UserEntryData {
   documents: { name: string; pages: number }[];
 }
 
-/** A document attached to a message, read to text before it is sent. */
+/**
+ * A document attached to a message, read to text before it is sent. The file itself is kept
+ * with the conversation, for tools to upload.
+ */
 export interface AttachedDocument {
   name: string;
   pages: number;
   text: string;
+  file: File;
 }
 
 /** The conversation the side panel shows; the root conversation until the user starts another. */
@@ -149,6 +154,8 @@ export function userContent(
 }
 
 export interface SessionDependencies {
+  /** The files attached to each conversation. */
+  attachments: Attachments;
   harness: Harness;
   host: PluginHost;
   models: MutableModels;
@@ -253,6 +260,11 @@ export class AgentSession {
         ...(await this.#deps.host.beforeAgentStart(text)),
       ];
       if (!current()) return;
+      // Before the message, so a tool the agent calls for it finds the files.
+      await this.#deps.attachments.save(
+        conversation.id,
+        documents.map((document) => document.file),
+      );
       await conversation.submit(
         {
           type: "input",
@@ -318,6 +330,7 @@ export class AgentSession {
     await this.#deps.store.set(historyAtom, (entries) =>
       entries.filter((entry) => entry.id !== id),
     );
+    await this.#deps.attachments.delete(id);
     if (id === this.conversationId) await this.reset();
   }
 

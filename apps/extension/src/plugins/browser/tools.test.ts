@@ -1,7 +1,8 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
+import type { AttachedFiles } from "../../core/plugin.ts";
 import { AttachedTabs, detachedError } from "./tabs.ts";
-import { browserTools } from "./tools.ts";
+import { browserTools, uploadInPage } from "./tools.ts";
 
 const { connectTab } = vi.hoisted(() => ({ connectTab: vi.fn() }));
 vi.mock("puppeteer-core/lib/puppeteer/puppeteer-core-browser.js", () => ({
@@ -14,10 +15,12 @@ afterEach(() => {
   connectTab.mockReset();
 });
 
+const noFiles: AttachedFiles = { names: async () => [], get: async () => undefined };
+
 const RELAY_PAGE = "chrome-extension://relay/sidepanel.html";
 
 /** The browser tools over one tab at `url`, whose page has navigated to `pageUrl`. */
-function harness(url: string, pageUrl = url) {
+function harness(url: string, pageUrl = url, files = noFiles) {
   const keyboard = { down: vi.fn(), press: vi.fn(), up: vi.fn() };
   const fill = vi.fn();
   // An <input>, as far as the tools can tell.
@@ -48,7 +51,7 @@ function harness(url: string, pageUrl = url) {
   });
   const tools = new Map(browserTools(tabs).map((tool) => [tool.name, tool]));
   const run = (name: string, args: unknown) =>
-    tools.get(name)!.execute(args as never, { signal: new AbortController().signal });
+    tools.get(name)!.execute(args as never, { signal: new AbortController().signal, files });
   return { run, page, handle, fill, keyboard, attach, lost };
 }
 
@@ -100,7 +103,10 @@ test("a tool stopped before it attached does not attach after Stop detached ever
   const tabs = new AttachedTabs();
   const evaluate = browserTools(tabs).find((tool) => tool.name === "page_evaluate")!;
   const stop = new AbortController();
-  const running = evaluate.execute({ expression: "1", tabId: 1 }, { signal: stop.signal });
+  const running = evaluate.execute(
+    { expression: "1", tabId: 1 },
+    { signal: stop.signal, files: noFiles },
+  );
 
   stop.abort(new Error("Stopped"));
   tabs.detachAll(); // What the browser plugin does when the run ends.
@@ -175,4 +181,38 @@ test("page_press holds the modifiers of a key combination", async () => {
   expect(web.keyboard.press).toHaveBeenLastCalledWith("Backspace", {
     commands: ["deleteToBeginningOfLine"],
   });
+});
+
+test("page_upload puts an attached file into the page's upload field", async () => {
+  const resume = new File(["%PDF-1.7"], "resume.pdf", { type: "application/pdf" });
+  const files: AttachedFiles = {
+    names: async () => ["resume.pdf"],
+    get: async (name) => (name === "resume.pdf" ? resume : undefined),
+  };
+  const web = harness("https://example.com/", undefined, files);
+  web.handle.evaluate.mockResolvedValue(undefined as never);
+
+  await web.run("page_upload", { selector: "#resume", name: "resume.pdf" });
+  expect(web.handle.evaluate).toHaveBeenCalledWith(uploadInPage, {
+    name: "resume.pdf",
+    type: "application/pdf",
+    data: btoa("%PDF-1.7"),
+  });
+
+  await expect(web.run("page_upload", { selector: "#resume", name: "cv.pdf" })).rejects.toThrow(
+    'No attached file is named "cv.pdf". Attached: resume.pdf.',
+  );
+  // The page reports when there is no upload field at the target.
+  web.handle.evaluate.mockResolvedValue("No file upload field there." as never);
+  await expect(web.run("page_upload", { selector: "#name", name: "resume.pdf" })).rejects.toThrow(
+    "No file upload field there.",
+  );
+});
+
+test("page_upload asks for the file when the user attached none", async () => {
+  const web = harness("https://example.com/");
+  await expect(web.run("page_upload", { selector: "#resume", name: "resume.pdf" })).rejects.toThrow(
+    "has not attached any files",
+  );
+  expect(web.attach).not.toHaveBeenCalled();
 });

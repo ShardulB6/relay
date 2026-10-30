@@ -197,6 +197,45 @@ async function pressKeys(keyboard: Keyboard, combo: string): Promise<void> {
   }
 }
 
+/** A file on its way into the page, its bytes in base64. */
+interface UploadedFile {
+  name: string;
+  type: string;
+  data: string;
+}
+
+/**
+ * Put `file` into the file upload field at `target`, as if the user had picked it. The field is
+ * often hidden behind a button, so `target` may also be its label, or an element in the same
+ * section of the form. Returns an error message when no field is found.
+ *
+ * Runs inside the page (serialized by `evaluate`), so it must stay self-contained.
+ */
+export function uploadInPage(target: Element, file: UploadedFile): string | undefined {
+  const isFileInput = (el: unknown): el is HTMLInputElement =>
+    el instanceof HTMLInputElement && el.type === "file";
+  let input: Element | null | undefined = isFileInput(target)
+    ? target
+    : target instanceof HTMLLabelElement
+      ? target.control
+      : target.querySelector('input[type="file"]');
+  // The closest section of the page with one upload field, but not a section with several.
+  for (let el = target.parentElement; !isFileInput(input) && el; el = el.parentElement) {
+    const found = el.querySelectorAll('input[type="file"]');
+    if (found.length > 1) break;
+    input = found[0];
+  }
+  if (!isFileInput(input)) {
+    return 'No file upload field there. Target the <input type="file"> itself; it is often hidden, so find it with page_evaluate and pass a selector.';
+  }
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([Uint8Array.fromBase64(file.data)], file.name, { type: file.type }));
+  input.files = transfer.files;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  return undefined;
+}
+
 /** Run `action` on the targeted element, optionally waiting for the navigation it causes. */
 function act<T>(
   tabs: AttachedTabs,
@@ -342,6 +381,35 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
             target.waitForNavigation({ signal }),
             pressKeys(target.keyboard, input.key),
           ]);
+        });
+      },
+    }),
+    scriptTool({
+      name: "page_upload",
+      description:
+        'Upload a file the user attached into a file upload field, as if they had picked it. Target the <input type="file">, or the button or label that opens it.',
+      parameters: Type.Object({
+        ...Target,
+        name: Type.String({ description: 'The attached file\'s name, e.g. "resume.pdf".' }),
+      }),
+      execute: async (input, { signal, files }) => {
+        const file = await files.get(input.name);
+        if (!file) {
+          const names = await files.names();
+          throw new Error(
+            names.length > 0
+              ? `No attached file is named "${input.name}". Attached: ${names.join(", ")}.`
+              : "The user has not attached any files. Ask them to attach the file to a message.",
+          );
+        }
+        const upload = {
+          name: file.name,
+          type: file.type,
+          data: new Uint8Array(await file.arrayBuffer()).toBase64(),
+        };
+        return act(tabs, input, signal, async (handle) => {
+          const error = await handle.evaluate(uploadInPage, upload);
+          if (error) throw new Error(error);
         });
       },
     }),
