@@ -1,9 +1,18 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-import { chatgptModels, parseCallback, revokeChatgpt } from "./chatgpt-oauth.ts";
+import type { ProviderAuthInteraction } from "@earendil-works/pi-ai";
 
-afterEach(() => {
+import {
+  chatgptModels,
+  chatgptOAuth,
+  issuedClientItem,
+  parseCallback,
+  revokeChatgpt,
+} from "./chatgpt-oauth.ts";
+
+afterEach(async () => {
   vi.unstubAllGlobals();
+  await issuedClientItem.removeValue();
 });
 
 const CALLBACK = "http://127.0.0.1:1455/auth/callback";
@@ -52,4 +61,58 @@ test("a rejected revocation is reported", async () => {
   await expect(
     revokeChatgpt({ type: "oauth", access: "a", refresh: "r1", expires: 0, clientId: "c9" }),
   ).rejects.toThrow("(401): invalid_client");
+});
+
+test("a reused client may be left out of the callback", () => {
+  expect(parseCallback(`${CALLBACK}?code=abc&state=s1`, "s1", "client-9")).toEqual({
+    code: "abc",
+    clientId: "client-9",
+  });
+  expect(() => parseCallback(`${CALLBACK}?code=abc&state=s1`, "s1")).toThrow("issued client ID");
+});
+
+const DEVICE = { getDeviceId: () => "6f1c2b9e-3a4d-4e5f-8a7b-1c2d3e4f5a6b" };
+
+/**
+ * Sign in, answering the authorize URL with `callback(state)` pasted by the user. Returns the
+ * client_id the authorize URL asked for.
+ */
+async function signIn(callback: (state: string) => string): Promise<string | null> {
+  vi.stubGlobal("chrome", {
+    tabs: { onUpdated: { addListener: vi.fn(), removeListener: vi.fn() } },
+  });
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      access_token: "a",
+      refresh_token: "r",
+      expires_in: 3600,
+      scope: "openid chatgpt.tokens.use.direct",
+    }),
+  );
+  let authorize: URL | undefined;
+  const interaction: ProviderAuthInteraction = {
+    signal: new AbortController().signal,
+    notify: (event) => {
+      if (event.type === "auth_url") authorize = new URL(event.url);
+    },
+    prompt: async () => callback(authorize!.searchParams.get("state")!),
+  };
+  await chatgptOAuth().login(interaction, DEVICE);
+  return authorize!.searchParams.get("client_id");
+}
+
+test("a sign-in reuses the client the last one registered", async () => {
+  const first = await signIn((state) => `${CALLBACK}?code=c&state=${state}&client_id=issued-1`);
+  expect(first).toBe("dynamic_agent_client");
+  expect(await issuedClientItem.getValue()).toBe("issued-1");
+
+  const second = await signIn((state) => `${CALLBACK}?code=c&state=${state}`);
+  expect(second).toBe("issued-1");
+  expect(await issuedClientItem.getValue()).toBe("issued-1");
+});
+
+test("a failed sign-in with a reused client forgets it", async () => {
+  await issuedClientItem.setValue("issued-1");
+  await expect(signIn(() => `${CALLBACK}?error=invalid_client`)).rejects.toThrow("invalid_client");
+  expect(await issuedClientItem.getValue()).toBeNull();
 });

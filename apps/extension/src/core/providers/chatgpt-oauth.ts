@@ -1,5 +1,6 @@
 import type { Credential, OAuthAuth, OAuthCredential } from "@earendil-works/pi-ai";
 import { OPENAI_CODEX_MODELS } from "@earendil-works/pi-ai/providers/openai-codex.models";
+import { storage } from "@wxt-dev/storage";
 
 // "Sign in with ChatGPT" for a browser extension.
 //
@@ -19,6 +20,12 @@ const DIRECT_TOKEN_SCOPE = "chatgpt.tokens.use.direct";
 const SCOPE = `openid profile email offline_access resource.invoke ${DIRECT_TOKEN_SCOPE}`;
 // Refresh this long before the real expiry so a request never starts with a dying token.
 const EXPIRY_MARGIN_MS = 3 * 60 * 1000;
+/**
+ * The client OpenAI registered for the last sign-in. Signing in with `dynamic_agent_client`
+ * registers a new client, which the ChatGPT account lists as another "Relay" app, so later
+ * sign-ins reuse this one. It is not a secret and is kept after disconnecting.
+ */
+export const issuedClientItem = storage.defineItem<string>("local:relay:chatgptClientId");
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function base64url(bytes: Uint8Array): string {
@@ -43,8 +50,15 @@ interface AuthorizationResult {
   clientId: string;
 }
 
-/** Parse the redirect URL; throws when it is the callback but carries an error or bad state. */
-export function parseCallback(input: string, expectedState: string): AuthorizationResult {
+/**
+ * Parse the redirect URL; throws when it is the callback but carries an error or bad state.
+ * `requestedClientId` is the issued client the sign-in reused, if any.
+ */
+export function parseCallback(
+  input: string,
+  expectedState: string,
+  requestedClientId?: string,
+): AuthorizationResult {
   let url: URL;
   try {
     url = new URL(input.trim());
@@ -60,14 +74,18 @@ export function parseCallback(input: string, expectedState: string): Authorizati
   const code = url.searchParams.get("code");
   if (!code) throw new Error("Missing authorization code");
   if (url.searchParams.get("state") !== expectedState) throw new Error("OAuth state mismatch");
-  // Every login registers a new client; OpenAI returns the issued id in the callback.
-  const clientId = url.searchParams.get("client_id")?.trim();
+  // A new registration returns its issued id in the callback. A reused client may not repeat it.
+  const clientId = url.searchParams.get("client_id")?.trim() || requestedClientId;
   if (!clientId) throw new Error("The callback did not contain an issued client ID");
   return { code, clientId };
 }
 
 /** Resolves when any tab navigates to the OAuth redirect URL, then closes that tab. */
-function waitForRedirect(expectedState: string, signal: AbortSignal): Promise<AuthorizationResult> {
+function waitForRedirect(
+  expectedState: string,
+  requestedClientId: string | undefined,
+  signal: AbortSignal,
+): Promise<AuthorizationResult> {
   return new Promise((resolve, reject) => {
     const cleanup = () => {
       chrome.tabs.onUpdated.removeListener(onUpdated);
@@ -83,7 +101,7 @@ function waitForRedirect(expectedState: string, signal: AbortSignal): Promise<Au
       // Nothing listens on the loopback port, so the tab only shows a connection error.
       chrome.tabs.remove(tabId).catch(() => {});
       try {
-        resolve(parseCallback(change.url, expectedState));
+        resolve(parseCallback(change.url, expectedState, requestedClientId));
       } catch (error) {
         reject(error);
       }
@@ -187,10 +205,11 @@ export function chatgptOAuth(): OAuthAuth {
       }
       const { verifier, challenge } = await pkce();
       const state = randomValue();
+      const reused = (await issuedClientItem.getValue()) ?? undefined;
 
       const url = new URL(AUTHORIZE_URL);
       url.search = new URLSearchParams({
-        client_id: DYNAMIC_CLIENT_ID,
+        client_id: reused ?? DYNAMIC_CLIENT_ID,
         agent_name_hint: AGENT_NAME_HINT,
         ext_agent_host_id: `urn:uuid:${deviceId.toLowerCase()}`,
         response_type: "code",
@@ -206,7 +225,7 @@ export function chatgptOAuth(): OAuthAuth {
       // Whichever finishes first wins: the watched redirect or a URL pasted by the user.
       const settled = new AbortController();
       const signal = AbortSignal.any([settled.signal, interaction.signal]);
-      const redirect = waitForRedirect(state, signal);
+      const redirect = waitForRedirect(state, reused, signal);
       interaction.notify({
         type: "auth_url",
         url: url.toString(),
@@ -221,7 +240,7 @@ export function chatgptOAuth(): OAuthAuth {
           placeholder: REDIRECT_URI,
           signal,
         })
-        .then((input) => parseCallback(input, state));
+        .then((input) => parseCallback(input, state, reused));
       // The loser is aborted below and must not surface as an unhandled rejection.
       redirect.catch(() => {});
       manual.catch(() => {});
@@ -240,7 +259,14 @@ export function chatgptOAuth(): OAuthAuth {
           },
           interaction.signal,
         );
-        return credentialFromToken(token, result.clientId);
+        const credential = credentialFromToken(token, result.clientId);
+        await issuedClientItem.setValue(result.clientId);
+        return credential;
+      } catch (error) {
+        // OpenAI may refuse a reused client, possibly on its own page where the only way out is
+        // to cancel. Forget it on any failure so the next sign-in registers a new one.
+        if (reused) await issuedClientItem.removeValue();
+        throw error;
       } finally {
         settled.abort();
       }
