@@ -12,6 +12,7 @@ const DYNAMIC_CLIENT_ID = "dynamic_agent_client";
 const AGENT_NAME_HINT = "Relay";
 const AUTHORIZE_URL = "https://auth.openai.com/api/accounts/authorize";
 const TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
+const REVOKE_URL = "https://auth.openai.com/api/accounts/oauth/revoke";
 const RESOURCE = "https://api.openai.com/v1";
 const REDIRECT_URI = "http://127.0.0.1:1455/auth/callback";
 const DIRECT_TOKEN_SCOPE = "chatgpt.tokens.use.direct";
@@ -128,6 +129,26 @@ export function chatgptModels<T extends { id: string }>(
 ): readonly T[] {
   if (credential?.type !== "oauth") return models;
   return models.filter((model) => Object.hasOwn(OPENAI_CODEX_MODELS, model.id));
+}
+
+/**
+ * Tell OpenAI to revoke a ChatGPT sign-in (RFC 7009), so its tokens stop working everywhere,
+ * not just in this browser. Revoking the refresh token ends the grant it belongs to.
+ */
+export async function revokeChatgpt(credential: OAuthCredential): Promise<void> {
+  const body = new URLSearchParams({ token: credential.refresh, token_type_hint: "refresh_token" });
+  if (typeof credential.clientId === "string") body.set("client_id", credential.clientId);
+  const response = await fetch(REVOKE_URL, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: body.toString(),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(
+      `OpenAI token revocation failed (${response.status}): ${detail || response.statusText}`,
+    );
+  }
 }
 
 export function chatgptOAuth(): OAuthAuth {

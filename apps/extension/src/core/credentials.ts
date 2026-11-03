@@ -50,6 +50,20 @@ export class StoredCredentials implements CredentialStore {
     });
   }
 
+  /**
+   * Delete a provider's credential and return it, in one step under the provider lock. A token
+   * refresh finishes before or after, never in between, so the caller gets the credential that
+   * was actually removed (the one to revoke), not one a refresh has since rotated away.
+   */
+  take(providerId: string): Promise<Credential | undefined> {
+    return this.#exclusive(providerId, async () => {
+      const current = await this.read(providerId);
+      await this.#store.delete(providerId);
+      this.onChange.emit(providerId);
+      return current;
+    });
+  }
+
   #exclusive<T>(providerId: string, task: () => Promise<T>): Promise<T> {
     return navigator.locks.request(`relay-credential:${providerId}`, task);
   }

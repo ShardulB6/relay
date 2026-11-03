@@ -1,6 +1,10 @@
-import { expect, test } from "vite-plus/test";
+import { afterEach, expect, test, vi } from "vite-plus/test";
 
-import { chatgptModels, parseCallback } from "./chatgpt-oauth.ts";
+import { chatgptModels, parseCallback, revokeChatgpt } from "./chatgpt-oauth.ts";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const CALLBACK = "http://127.0.0.1:1455/auth/callback";
 
@@ -29,4 +33,23 @@ test("a ChatGPT sign-in is offered only the Codex models; an API key gets them a
   expect(chatgptModels(models, signIn)).toEqual([{ id: "gpt-6.1-sol" }]);
   expect(chatgptModels(models, { type: "api_key", key: "sk-test" })).toEqual(models);
   expect(chatgptModels(models, undefined)).toEqual(models);
+});
+
+test("revokes the refresh token with the client id it was issued to", async () => {
+  const fetch = vi.fn(async () => new Response(null, { status: 200 }));
+  vi.stubGlobal("fetch", fetch);
+  await revokeChatgpt({ type: "oauth", access: "a", refresh: "r1", expires: 0, clientId: "c9" });
+
+  expect(fetch).toHaveBeenCalledWith("https://auth.openai.com/api/accounts/oauth/revoke", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: "token=r1&token_type_hint=refresh_token&client_id=c9",
+  });
+});
+
+test("a rejected revocation is reported", async () => {
+  vi.stubGlobal("fetch", async () => new Response("invalid_client", { status: 401 }));
+  await expect(
+    revokeChatgpt({ type: "oauth", access: "a", refresh: "r1", expires: 0, clientId: "c9" }),
+  ).rejects.toThrow("(401): invalid_client");
 });

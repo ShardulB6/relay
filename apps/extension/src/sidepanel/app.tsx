@@ -66,6 +66,7 @@ import { cn } from "@/lib/utils";
 
 import type { RelayApp } from "../core/app.ts";
 import { errorMessage } from "../core/errors.ts";
+import { revokeCredential } from "../core/providers/index.ts";
 import {
   acceptsImages,
   documentBudget,
@@ -705,6 +706,33 @@ export function App({ app }: { app: RelayApp }) {
     [app],
   );
 
+  const logout = useCallback(
+    async (providerId: string) => {
+      const { models, credentials, ui } = app;
+      const name = models.getProvider(providerId)?.name ?? providerId;
+      // Disconnect locally first so a slow or failing revocation never keeps the account here.
+      // pi-ai's models.logout only deletes from this store; take() also returns what it deleted.
+      let credential;
+      try {
+        credential = await credentials.take(providerId);
+      } catch (error) {
+        ui.notify(`Could not disconnect ${name}: ${errorMessage(error)}`, "error");
+        return;
+      }
+      if (!credential) return;
+      try {
+        await revokeCredential(providerId, credential);
+      } catch (error) {
+        ui.notify(
+          `Disconnected ${name} from Relay, but revoking the sign-in failed (${errorMessage(error)}). ` +
+            "To revoke it yourself, remove Relay from your ChatGPT account settings.",
+          "error",
+        );
+      }
+    },
+    [app],
+  );
+
   return (
     <TooltipProvider>
       <div className="flex h-full min-w-0 flex-col">
@@ -715,7 +743,7 @@ export function App({ app }: { app: RelayApp }) {
             available={available}
             actions={{
               login: (providerId, type) => void login(providerId, type),
-              logout: (providerId) => void app.models.logout(providerId),
+              logout: (providerId) => void logout(providerId),
               close: () => setView("chat"),
             }}
           />
