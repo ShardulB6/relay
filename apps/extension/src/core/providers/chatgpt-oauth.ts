@@ -13,7 +13,6 @@ const DYNAMIC_CLIENT_ID = "dynamic_agent_client";
 const AGENT_NAME_HINT = "Relay";
 const AUTHORIZE_URL = "https://auth.openai.com/api/accounts/authorize";
 const TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token";
-const REVOKE_URL = "https://auth.openai.com/api/accounts/oauth/revoke";
 const RESOURCE = "https://api.openai.com/v1";
 const REDIRECT_URI = "http://127.0.0.1:1455/auth/callback";
 const DIRECT_TOKEN_SCOPE = "chatgpt.tokens.use.direct";
@@ -45,6 +44,24 @@ async function pkce(): Promise<{ verifier: string; challenge: string }> {
   return { verifier, challenge: base64url(new Uint8Array(digest)) };
 }
 
+/** An OAuth error response, with its `error` code (RFC 6749 §4.1.2.1 and §5.2). */
+export class OAuthError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** The error codes that mean OpenAI no longer accepts a client. */
+const CLIENT_REJECTED = new Set(["invalid_client", "unauthorized_client"]);
+
+/** Forget a reused client, unless another side panel has since stored a different one. */
+async function forgetClient(clientId: string): Promise<void> {
+  if ((await issuedClientItem.getValue()) === clientId) await issuedClientItem.removeValue();
+}
+
 interface AuthorizationResult {
   code: string;
   clientId: string;
@@ -70,7 +87,7 @@ export function parseCallback(
     throw new Error(`The callback URL must start with ${REDIRECT_URI}`);
   }
   const error = url.searchParams.get("error");
-  if (error) throw new Error(`ChatGPT authorization failed: ${error}`);
+  if (error) throw new OAuthError(error, `ChatGPT authorization failed: ${error}`);
   const code = url.searchParams.get("code");
   if (!code) throw new Error("Missing authorization code");
   if (url.searchParams.get("state") !== expectedState) throw new Error("OAuth state mismatch");
@@ -149,26 +166,6 @@ export function chatgptModels<T extends { id: string }>(
   return models.filter((model) => Object.hasOwn(OPENAI_CODEX_MODELS, model.id));
 }
 
-/**
- * Tell OpenAI to revoke a ChatGPT sign-in (RFC 7009), so its tokens stop working everywhere,
- * not just in this browser. Revoking the refresh token ends the grant it belongs to.
- */
-export async function revokeChatgpt(credential: OAuthCredential): Promise<void> {
-  const body = new URLSearchParams({ token: credential.refresh, token_type_hint: "refresh_token" });
-  if (typeof credential.clientId === "string") body.set("client_id", credential.clientId);
-  const response = await fetch(REVOKE_URL, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: body.toString(),
-  });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(
-      `OpenAI token revocation failed (${response.status}): ${detail || response.statusText}`,
-    );
-  }
-}
-
 export function chatgptOAuth(): OAuthAuth {
   async function requestToken(body: Record<string, string>, signal: AbortSignal) {
     const response = await fetch(TOKEN_URL, {
@@ -182,9 +179,14 @@ export function chatgptOAuth(): OAuthAuth {
     });
     if (!response.ok) {
       const detail = await response.text().catch(() => "");
-      throw new Error(
-        `OpenAI OAuth token request failed (${response.status}): ${detail || response.statusText}`,
-      );
+      const message = `OpenAI OAuth token request failed (${response.status}): ${detail || response.statusText}`;
+      let code: unknown;
+      try {
+        code = (JSON.parse(detail) as { error?: unknown }).error;
+      } catch {
+        // Not a JSON error body.
+      }
+      throw typeof code === "string" ? new OAuthError(code, message) : new Error(message);
     }
     const data: unknown = await response.json();
     if (typeof data !== "object" || data === null || Array.isArray(data)) {
@@ -263,9 +265,12 @@ export function chatgptOAuth(): OAuthAuth {
         await issuedClientItem.setValue(result.clientId);
         return credential;
       } catch (error) {
-        // OpenAI may refuse a reused client, possibly on its own page where the only way out is
-        // to cancel. Forget it on any failure so the next sign-in registers a new one.
-        if (reused) await issuedClientItem.removeValue();
+        // Forget a reused client OpenAI refuses, so the next sign-in registers a new one. For a
+        // client it does not know, OpenAI shows an error on its own page instead of redirecting
+        // (RFC 6749 §4.1.2.1), so cancelling is the only sign of that. Other failures, such as a
+        // network error, keep the client: forgetting it would register another app.
+        const rejected = error instanceof OAuthError && CLIENT_REJECTED.has(error.code);
+        if (reused && (rejected || interaction.signal.aborted)) await forgetClient(reused);
         throw error;
       } finally {
         settled.abort();

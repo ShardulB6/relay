@@ -2,13 +2,7 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 
 import type { ProviderAuthInteraction } from "@earendil-works/pi-ai";
 
-import {
-  chatgptModels,
-  chatgptOAuth,
-  issuedClientItem,
-  parseCallback,
-  revokeChatgpt,
-} from "./chatgpt-oauth.ts";
+import { chatgptModels, chatgptOAuth, issuedClientItem, parseCallback } from "./chatgpt-oauth.ts";
 
 afterEach(async () => {
   vi.unstubAllGlobals();
@@ -44,25 +38,6 @@ test("a ChatGPT sign-in is offered only the Codex models; an API key gets them a
   expect(chatgptModels(models, undefined)).toEqual(models);
 });
 
-test("revokes the refresh token with the client id it was issued to", async () => {
-  const fetch = vi.fn(async () => new Response(null, { status: 200 }));
-  vi.stubGlobal("fetch", fetch);
-  await revokeChatgpt({ type: "oauth", access: "a", refresh: "r1", expires: 0, clientId: "c9" });
-
-  expect(fetch).toHaveBeenCalledWith("https://auth.openai.com/api/accounts/oauth/revoke", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: "token=r1&token_type_hint=refresh_token&client_id=c9",
-  });
-});
-
-test("a rejected revocation is reported", async () => {
-  vi.stubGlobal("fetch", async () => new Response("invalid_client", { status: 401 }));
-  await expect(
-    revokeChatgpt({ type: "oauth", access: "a", refresh: "r1", expires: 0, clientId: "c9" }),
-  ).rejects.toThrow("(401): invalid_client");
-});
-
 test("a reused client may be left out of the callback", () => {
   expect(parseCallback(`${CALLBACK}?code=abc&state=s1`, "s1", "client-9")).toEqual({
     code: "abc",
@@ -73,46 +48,105 @@ test("a reused client may be left out of the callback", () => {
 
 const DEVICE = { getDeviceId: () => "6f1c2b9e-3a4d-4e5f-8a7b-1c2d3e4f5a6b" };
 
-/**
- * Sign in, answering the authorize URL with `callback(state)` pasted by the user. Returns the
- * client_id the authorize URL asked for.
- */
-async function signIn(callback: (state: string) => string): Promise<string | null> {
+const tokens = async () =>
+  Response.json({
+    access_token: "a",
+    refresh_token: "r",
+    expires_in: 3600,
+    scope: "openid chatgpt.tokens.use.direct",
+  });
+
+interface SignIn {
+  /** The callback URL the user pastes for the sign-in's state. Omit it to cancel the sign-in. */
+  callback?: (state: string) => string | Promise<string>;
+  /** The token endpoint's reply. */
+  token?: () => Promise<Response>;
+}
+
+/** Sign in and return the client_id the authorize URL asked for. */
+async function signIn({ callback, token = tokens }: SignIn): Promise<string | null> {
   vi.stubGlobal("chrome", {
     tabs: { onUpdated: { addListener: vi.fn(), removeListener: vi.fn() } },
   });
-  vi.stubGlobal("fetch", async () =>
-    Response.json({
-      access_token: "a",
-      refresh_token: "r",
-      expires_in: 3600,
-      scope: "openid chatgpt.tokens.use.direct",
-    }),
-  );
+  vi.stubGlobal("fetch", token);
+  const abort = new AbortController();
   let authorize: URL | undefined;
   const interaction: ProviderAuthInteraction = {
-    signal: new AbortController().signal,
+    signal: abort.signal,
     notify: (event) => {
       if (event.type === "auth_url") authorize = new URL(event.url);
     },
-    prompt: async () => callback(authorize!.searchParams.get("state")!),
+    prompt: (prompt) => {
+      if (callback) return Promise.resolve(callback(authorize!.searchParams.get("state")!));
+      return new Promise((_, reject) => {
+        prompt.signal?.addEventListener("abort", () => reject(new Error("Login cancelled")));
+        abort.abort();
+      });
+    },
   };
   await chatgptOAuth().login(interaction, DEVICE);
   return authorize!.searchParams.get("client_id");
 }
 
 test("a sign-in reuses the client the last one registered", async () => {
-  const first = await signIn((state) => `${CALLBACK}?code=c&state=${state}&client_id=issued-1`);
+  const first = await signIn({
+    callback: (state) => `${CALLBACK}?code=c&state=${state}&client_id=issued-1`,
+  });
   expect(first).toBe("dynamic_agent_client");
   expect(await issuedClientItem.getValue()).toBe("issued-1");
 
-  const second = await signIn((state) => `${CALLBACK}?code=c&state=${state}`);
+  const second = await signIn({ callback: (state) => `${CALLBACK}?code=c&state=${state}` });
   expect(second).toBe("issued-1");
   expect(await issuedClientItem.getValue()).toBe("issued-1");
 });
 
-test("a failed sign-in with a reused client forgets it", async () => {
+test("a reused client OpenAI rejects, or a cancelled sign-in, is forgotten", async () => {
   await issuedClientItem.setValue("issued-1");
-  await expect(signIn(() => `${CALLBACK}?error=invalid_client`)).rejects.toThrow("invalid_client");
+  await expect(signIn({ callback: () => `${CALLBACK}?error=invalid_client` })).rejects.toThrow(
+    "invalid_client",
+  );
   expect(await issuedClientItem.getValue()).toBeNull();
+
+  await issuedClientItem.setValue("issued-1");
+  await expect(
+    signIn({
+      callback: (state) => `${CALLBACK}?code=c&state=${state}`,
+      token: async () => Response.json({ error: "unauthorized_client" }, { status: 401 }),
+    }),
+  ).rejects.toThrow("unauthorized_client");
+  expect(await issuedClientItem.getValue()).toBeNull();
+
+  // OpenAI refuses an unknown client on its own page, so cancelling is the only way out.
+  await issuedClientItem.setValue("issued-1");
+  await expect(signIn({})).rejects.toThrow("cancelled");
+  expect(await issuedClientItem.getValue()).toBeNull();
+});
+
+test("other failures keep the reused client", async () => {
+  await issuedClientItem.setValue("issued-1");
+  await expect(
+    signIn({
+      callback: (state) => `${CALLBACK}?code=c&state=${state}`,
+      token: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    }),
+  ).rejects.toThrow("Failed to fetch");
+  await expect(signIn({ callback: () => `${CALLBACK}?error=access_denied` })).rejects.toThrow(
+    "access_denied",
+  );
+  expect(await issuedClientItem.getValue()).toBe("issued-1");
+});
+
+test("a rejected client is not forgotten over one another side panel has since stored", async () => {
+  await issuedClientItem.setValue("issued-1");
+  await expect(
+    signIn({
+      callback: async () => {
+        await issuedClientItem.setValue("issued-2");
+        return `${CALLBACK}?error=invalid_client`;
+      },
+    }),
+  ).rejects.toThrow("invalid_client");
+  expect(await issuedClientItem.getValue()).toBe("issued-2");
 });
