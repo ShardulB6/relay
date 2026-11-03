@@ -86,11 +86,12 @@ export function parseCallback(
   if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
     throw new Error(`The callback URL must start with ${REDIRECT_URI}`);
   }
+  // Before the error, so a stale redirect from another sign-in cannot fail this one.
+  if (url.searchParams.get("state") !== expectedState) throw new Error("OAuth state mismatch");
   const error = url.searchParams.get("error");
   if (error) throw new OAuthError(error, `ChatGPT authorization failed: ${error}`);
   const code = url.searchParams.get("code");
   if (!code) throw new Error("Missing authorization code");
-  if (url.searchParams.get("state") !== expectedState) throw new Error("OAuth state mismatch");
   // A new registration returns its issued id in the callback. A reused client may not repeat it.
   const clientId = url.searchParams.get("client_id")?.trim() || requestedClientId;
   if (!clientId) throw new Error("The callback did not contain an issued client ID");
@@ -247,8 +248,14 @@ export function chatgptOAuth(): OAuthAuth {
       redirect.catch(() => {});
       manual.catch(() => {});
 
+      // The client OpenAI accepted for this sign-in, once its callback arrives.
+      let accepted: string | undefined;
       try {
         const result = await Promise.race([redirect, manual]);
+        accepted = result.clientId;
+        // Saved before the code exchange: OpenAI has registered the client already, and a failed
+        // token request must not leave the next sign-in registering another one.
+        await issuedClientItem.setValue(accepted);
         interaction.notify({ type: "progress", message: "Exchanging the code for tokens…" });
         const token = await requestToken(
           {
@@ -261,16 +268,17 @@ export function chatgptOAuth(): OAuthAuth {
           },
           interaction.signal,
         );
-        const credential = credentialFromToken(token, result.clientId);
-        await issuedClientItem.setValue(result.clientId);
-        return credential;
+        return credentialFromToken(token, accepted);
       } catch (error) {
-        // Forget a reused client OpenAI refuses, so the next sign-in registers a new one. For a
-        // client it does not know, OpenAI shows an error on its own page instead of redirecting
-        // (RFC 6749 §4.1.2.1), so cancelling is the only sign of that. Other failures, such as a
-        // network error, keep the client: forgetting it would register another app.
+        // Forget a client OpenAI refuses, so the next sign-in registers a new one. For a client
+        // it does not know, OpenAI shows an error on its own page instead of redirecting (RFC 6749
+        // §4.1.2.1), so a sign-in cancelled before the callback is the only sign of that. Other
+        // failures, such as a network error, keep the client: forgetting it would register
+        // another app.
         const rejected = error instanceof OAuthError && CLIENT_REJECTED.has(error.code);
-        if (reused && (rejected || interaction.signal.aborted)) await forgetClient(reused);
+        const stuck = accepted === undefined && interaction.signal.aborted;
+        const client = accepted ?? reused;
+        if (client && (rejected || stuck)) await forgetClient(client);
         throw error;
       } finally {
         settled.abort();

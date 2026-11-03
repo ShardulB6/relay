@@ -22,7 +22,9 @@ test("rejects a wrong state, a provider error, or an unrelated URL", () => {
   expect(() => parseCallback(`${CALLBACK}?code=abc&state=other&client_id=c`, "s1")).toThrow(
     "state mismatch",
   );
-  expect(() => parseCallback(`${CALLBACK}?error=access_denied`, "s1")).toThrow("access_denied");
+  expect(() => parseCallback(`${CALLBACK}?error=access_denied&state=s1`, "s1")).toThrow(
+    "access_denied",
+  );
   expect(() => parseCallback("https://evil.example/auth/callback?code=abc&state=s1", "s1")).toThrow(
     "must start with",
   );
@@ -102,9 +104,9 @@ test("a sign-in reuses the client the last one registered", async () => {
 
 test("a reused client OpenAI rejects, or a cancelled sign-in, is forgotten", async () => {
   await issuedClientItem.setValue("issued-1");
-  await expect(signIn({ callback: () => `${CALLBACK}?error=invalid_client` })).rejects.toThrow(
-    "invalid_client",
-  );
+  await expect(
+    signIn({ callback: (state) => `${CALLBACK}?error=invalid_client&state=${state}` }),
+  ).rejects.toThrow("invalid_client");
   expect(await issuedClientItem.getValue()).toBeNull();
 
   await issuedClientItem.setValue("issued-1");
@@ -132,9 +134,9 @@ test("other failures keep the reused client", async () => {
       },
     }),
   ).rejects.toThrow("Failed to fetch");
-  await expect(signIn({ callback: () => `${CALLBACK}?error=access_denied` })).rejects.toThrow(
-    "access_denied",
-  );
+  await expect(
+    signIn({ callback: (state) => `${CALLBACK}?error=access_denied&state=${state}` }),
+  ).rejects.toThrow("access_denied");
   expect(await issuedClientItem.getValue()).toBe("issued-1");
 });
 
@@ -142,11 +144,32 @@ test("a rejected client is not forgotten over one another side panel has since s
   await issuedClientItem.setValue("issued-1");
   await expect(
     signIn({
-      callback: async () => {
+      callback: async (state) => {
         await issuedClientItem.setValue("issued-2");
-        return `${CALLBACK}?error=invalid_client`;
+        return `${CALLBACK}?error=invalid_client&state=${state}`;
       },
     }),
   ).rejects.toThrow("invalid_client");
   expect(await issuedClientItem.getValue()).toBe("issued-2");
+});
+
+test("a newly registered client is kept when the code exchange fails", async () => {
+  await expect(
+    signIn({
+      callback: (state) => `${CALLBACK}?code=c&state=${state}&client_id=issued-1`,
+      token: async () => Response.json({ error: "server_error" }, { status: 503 }),
+    }),
+  ).rejects.toThrow("503");
+  expect(await issuedClientItem.getValue()).toBe("issued-1");
+
+  const retry = await signIn({ callback: (state) => `${CALLBACK}?code=c&state=${state}` });
+  expect(retry).toBe("issued-1");
+});
+
+test("an error redirect from another sign-in keeps the client", async () => {
+  await issuedClientItem.setValue("issued-1");
+  await expect(
+    signIn({ callback: () => `${CALLBACK}?error=invalid_client&state=other` }),
+  ).rejects.toThrow("state mismatch");
+  expect(await issuedClientItem.getValue()).toBe("issued-1");
 });
