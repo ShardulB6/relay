@@ -1,0 +1,9 @@
+{
+  "default": {
+    "identifier": "default",
+    "description": "The main window may call core APIs (events, window).",
+    "local": true,
+    "windows": ["main"],
+    "permissions": ["core:default"]
+  }
+}
