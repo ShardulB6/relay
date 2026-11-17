@@ -16,15 +16,18 @@ import {
   type Conversation,
   type ConversationId,
   type ConversationView,
+  type EntryId,
   type Extension,
   type Harness,
   type InboxState,
   type LiveState,
+  type SubmissionId,
 } from "@earendil-works/pi-durable";
 import { storage } from "@wxt-dev/storage";
 import type { Store } from "jotai";
 
 import type { Attachments } from "./attachments.ts";
+import { errorMessage } from "./errors.ts";
 import { Emitter } from "./events.ts";
 import { fallbackTitle, generateTitle, historyAtom } from "./history.ts";
 import type { PluginHost } from "./host.ts";
@@ -56,7 +59,7 @@ const PREFERRED_MODELS: Record<string, string> = {
   openai: "gpt-6.1-sol",
 };
 
-const IMAGES_UNSUPPORTED =
+export const IMAGES_UNSUPPORTED =
   "The selected model does not accept images. Remove them or pick another model.";
 
 export const DOCUMENTS_TOO_LONG =
@@ -93,6 +96,21 @@ export interface UserEntryData {
   documents: { name: string; pages: number }[];
 }
 
+/** How long a finished run keeps its place in the transcript while its note is written. */
+const NOTE_WAIT_MS = 5000;
+
+/** The entry kind noting how long a run worked; shown only in the transcript. */
+export const WORKED_ENTRY = "relay.worked";
+
+export interface WorkedEntryData {
+  /** From the first message the run answered to the run's end. */
+  durationMs: number;
+  /** The first message the run answered; the note heads the run's work after it. */
+  input: EntryId;
+  /** The run's final answer; absent when the run ended without one. */
+  answer?: EntryId;
+}
+
 /**
  * A document attached to a message, read to text before it is sent. The file itself is kept
  * with the conversation, for tools to upload.
@@ -105,7 +123,8 @@ export interface AttachedDocument {
 }
 
 /** The conversation the side panel shows; the root conversation until the user starts another. */
-const conversationItem = storage.defineItem<ConversationId>("local:relay:conversation");
+/** The conversation the side panel showed last, to show again when it opens. */
+export const conversationItem = storage.defineItem<ConversationId>("local:relay:conversation");
 
 const context = BACKGROUND_CONTEXT;
 
@@ -182,8 +201,8 @@ export class AgentSession {
   #events?: AgentEventStream;
   /** Counts calls to `#show`; when they overlap, only the latest is shown. */
   #shows = 0;
-  /** Deleted from the history; a message still being stored must not add them back. */
-  #deleted = new Set<ConversationId>();
+  /** The running run's first input, and the entry it was placed as once that is looked up. */
+  #run?: { input: SubmissionId; entry?: EntryId; ended?: boolean };
   #deps: SessionDependencies;
 
   constructor(deps: SessionDependencies) {
@@ -220,6 +239,15 @@ export class AgentSession {
 
   get isRunning(): boolean {
     return this.live.run !== undefined;
+  }
+
+  /**
+   * The message the current run started with; unset until it is looked up. Kept after the run ends
+   * until its note is in the transcript, for a few seconds at most, so the transcript can keep
+   * showing it as one run.
+   */
+  get runStart(): EntryId | undefined {
+    return this.#run?.entry;
   }
 
   /** The selected model, if its provider is registered. */
@@ -271,8 +299,6 @@ export class AgentSession {
         conversation.id,
         documents.map((document) => document.file),
       );
-      // Deleted while they were being stored: nothing else would remove them.
-      if (this.#deleted.has(conversation.id)) await this.#deps.attachments.delete(conversation.id);
       if (!current()) return false;
       const stored = documents.map((document, i) => ({ ...document, name: names[i]! }));
       await conversation.submit(
@@ -293,7 +319,7 @@ export class AgentSession {
       await this.#record(conversation.id, text.trim() || stored[0]?.name || "");
       return true;
     } catch (error) {
-      this.error = error instanceof Error ? error.message : String(error);
+      this.error = errorMessage(error);
       return false;
     } finally {
       this.onChange.emit();
@@ -333,19 +359,6 @@ export class AgentSession {
     );
   }
 
-  /**
-   * Remove a conversation from the history, and start a new one if it is the one shown.
-   * pi-durable cannot delete a conversation, so its messages stay in storage.
-   */
-  async delete(id: ConversationId): Promise<void> {
-    this.#deleted.add(id);
-    await this.#deps.store.set(historyAtom, (entries) =>
-      entries.filter((entry) => entry.id !== id),
-    );
-    await this.#deps.attachments.delete(id);
-    if (id === this.conversationId) await this.reset();
-  }
-
   async setModel(provider: string, id: string): Promise<void> {
     // Applied to the conversation with the next message.
     await this.#deps.store.set(updateSettingsAtom, { model: { provider, id } });
@@ -382,11 +395,19 @@ export class AgentSession {
     this.#conversation = conversation;
     this.#view = view;
     this.#events = events;
+    this.#run = undefined;
+    this.#trackRun();
     // Written in show order, so the last conversation shown is the one stored.
     const stored = conversationItem.setValue(conversation.id);
-    view.subscribe(() => this.onChange.emit());
+    view.subscribe(() => {
+      this.#trackRun();
+      this.onChange.emit();
+    });
     events.start(async (batch) => {
-      for (const event of batch) await host.notify(event);
+      for (const event of batch) {
+        if (event.type === "run_end") await this.#recordWorked(conversation, event.inputs);
+        await host.notify(event);
+      }
     });
     this.onChange.emit();
 
@@ -395,10 +416,91 @@ export class AgentSession {
     await stored;
   }
 
+  /** Look up the message a newly started run began with, for the transcript to head it. */
+  #trackRun() {
+    const input = this.live.run?.inputs[0];
+    if (input === undefined && this.#run) {
+      const run = this.#run;
+      if (run.entry === undefined || this.#hasNote(run.entry)) {
+        this.#run = undefined;
+      } else if (!run.ended) {
+        // A note can fail or never be written (its run_end missed), so don't wait on it forever.
+        run.ended = true;
+        setTimeout(() => {
+          if (this.#run !== run) return;
+          this.#run = undefined;
+          this.onChange.emit();
+        }, NOTE_WAIT_MS);
+      }
+      return;
+    }
+    if (input === this.#run?.input) return;
+    const run =
+      input === undefined ? undefined : { input, entry: undefined as EntryId | undefined };
+    this.#run = run;
+    if (!run) return;
+    void (async () => {
+      const record = await (
+        await this.#deps.harness.submission(run.input, context)
+      )?.status(context);
+      if (this.#run !== run || record?.entry === undefined) return;
+      run.entry = record.entry;
+      this.onChange.emit();
+    })().catch((error) => console.error("[relay] Looking up the running message failed", error));
+  }
+
+  /** Whether the transcript has the note of the run that started with entry `input`. */
+  #hasNote(input: EntryId): boolean {
+    return this.view.entries.some(
+      (entry) =>
+        entry.kind === WORKED_ENTRY && (entry.data as unknown as WorkedEntryData).input === input,
+    );
+  }
+
+  /** Note how long a run worked, from its first message to now. */
+  async #recordWorked(conversation: Conversation, inputs: readonly SubmissionId[]) {
+    const end = Date.now();
+    try {
+      const records = await Promise.all(
+        inputs.map(async (id) =>
+          (await this.#deps.harness.submission(id, context))?.status(context),
+        ),
+      );
+      const first = records[0]?.entry;
+      if (first === undefined) return;
+      const page = await conversation.entries(
+        { minEntryId: first, maxEntryId: first },
+        1,
+        undefined,
+        context,
+      );
+      const start = page.items[0]?.model?.[0]?.timestamp;
+      if (start === undefined) return;
+      const answer = records.find((record) => record?.answer !== undefined)?.answer;
+      await conversation.submit(
+        {
+          type: "write",
+          // One note per run, however many panels see it end.
+          requestId: `worked:${inputs[0]}`,
+          entry: {
+            kind: WORKED_ENTRY,
+            data: {
+              durationMs: Math.max(0, end - start),
+              input: first,
+              ...(answer === undefined ? {} : { answer }),
+            } satisfies WorkedEntryData,
+          },
+        },
+        context,
+      );
+    } catch (error) {
+      console.error("[relay] Recording how long the run worked failed", error);
+    }
+  }
+
   /** Move the conversation to the top of the history, adding and naming it on its first message. */
   async #record(id: ConversationId, text: string) {
     const { store } = this.#deps;
-    if (this.#deleted.has(id)) return;
     const isNew = !store.get(historyAtom).some((entry) => entry.id === id);
     const title = fallbackTitle(text);
     await store.set(historyAtom, (entries) => {

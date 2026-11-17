@@ -30,6 +30,7 @@ import {
   documentBudget,
   DOCUMENTS_TOO_LONG,
   USER_ENTRY,
+  WORKED_ENTRY,
 } from "./session.ts";
 import { updateSettingsAtom } from "./settings.ts";
 import { chromeStore } from "./storage.ts";
@@ -232,6 +233,68 @@ describe("AgentSession", () => {
     expect(runs).toBe(1);
   });
 
+  test("notes how long the run worked, from the message to the answer", async () => {
+    const { session, respond, send } = await setup([
+      withPlugin((relay) => relay.registerTool(echoTool)),
+    ]);
+    respond(
+      [fauxToolCall("echo", { value: "ping" }), { stopReason: "toolUse" }],
+      [fauxText("done")],
+    );
+
+    await send("go");
+    await vi.waitFor(() =>
+      expect(session.view.entries.some((entry) => entry.kind === WORKED_ENTRY)).toBe(true),
+    );
+
+    const answer = session.view.entries.findLast(
+      (entry) => entry.model?.[0]?.role === "assistant",
+    )!;
+    const notes = session.view.entries.filter((entry) => entry.kind === WORKED_ENTRY);
+    expect(notes).toHaveLength(1);
+    const input = session.view.entries.find((entry) => entry.kind === USER_ENTRY)!;
+    expect(notes[0]!.data).toEqual({
+      durationMs: expect.any(Number),
+      input: input.id,
+      answer: answer.id,
+    });
+    expect(notes[0]!.model).toBeUndefined();
+  });
+
+  test("knows which message the running run started with", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const waitTool = defineTool({
+      name: "wait",
+      description: "Waits",
+      parameters: Type.Object({}),
+      execute: async () => {
+        await held;
+        return "waited";
+      },
+    });
+    const { session, harness, respond } = await setup([
+      withPlugin((relay) => relay.registerTool(waitTool)),
+    ]);
+    respond([fauxToolCall("wait", {}), { stopReason: "toolUse" }], [fauxText("done")]);
+
+    await session.prompt("go");
+    const input = session.view.entries.find((entry) => entry.kind === USER_ENTRY)!;
+    await vi.waitFor(() => expect(session.runStart).toBe(input.id));
+
+    // Kept after the run ends until its note lands, so the transcript can keep it folded.
+    const cleared: boolean[] = [];
+    session.onChange.on(() => {
+      if (session.runStart === undefined) {
+        cleared.push(session.view.entries.some((entry) => entry.kind === WORKED_ENTRY));
+      }
+    });
+    release();
+    await harness.waitForIdle(context);
+    await vi.waitFor(() => expect(session.runStart).toBeUndefined());
+    expect(cleared).not.toContain(false);
+  });
+
   test("falls back to an available model when the selected one is unknown", async () => {
     const { session, store, respond, send } = await setup();
     respond([fauxText("ok")]);
@@ -327,7 +390,7 @@ describe("AgentSession", () => {
     });
   });
 
-  test("keeps attached documents' files for the conversation's tools until it is deleted", async () => {
+  test("keeps attached documents' files for the conversation's tools", async () => {
     const files: (File | undefined)[] = [];
     const plugin = withPlugin((relay) =>
       relay.registerTool(
@@ -341,17 +404,13 @@ describe("AgentSession", () => {
         }),
       ),
     );
-    const { session, respond, send } = await setup([plugin]);
+    const { respond, send } = await setup([plugin]);
     respond([fauxToolCall("read_file", {}), { stopReason: "toolUse" }], [fauxText("read")]);
 
     await send("Upload my CV", [], [{ name: "cv.pdf", pages: 1, text: "CV", file: pdf("cv.pdf") }]);
     expect(files[0]?.name).toBe("cv.pdf");
     expect(files[0]?.type).toBe("application/pdf");
     expect(await files[0]?.text()).toBe("%PDF");
-
-    const id = session.conversationId;
-    await session.delete(id);
-    expect(await attachments.names(id)).toEqual([]);
   });
 
   test("refuses documents that together are too long for the model", async () => {
@@ -712,7 +771,7 @@ describe("PluginHost", () => {
       expect(store.get(historyAtom)[0]?.title).toBe("Plan a trip to Lisbon");
     });
 
-    test("renames and deletes conversations; deleting the open one starts another", async () => {
+    test("renames the given conversation, ignoring a blank title", async () => {
       const { session, store, respond, send } = await setup();
       respond([fauxText("ok")], [fauxText("ok")]);
       await send("First");
@@ -723,15 +782,10 @@ describe("PluginHost", () => {
 
       await session.rename(first, "  Renamed  ");
       await session.rename(first, "   ");
-      expect(store.get(historyAtom).find((entry) => entry.id === first)?.title).toBe("Renamed");
-
-      await session.delete(first);
-      expect(store.get(historyAtom).map((entry) => entry.id)).toEqual([second]);
-      expect(session.conversationId).toBe(second);
-
-      await session.delete(second);
-      expect(store.get(historyAtom)).toEqual([]);
-      expect(session.conversationId).not.toBe(second);
+      const title = (id: ConversationId) =>
+        store.get(historyAtom).find((entry) => entry.id === id)?.title;
+      expect(title(first)).toBe("Renamed");
+      expect(title(second)).toBe("Second");
     });
 
     test("overlapping opens show the last one, never one's transcript under another's id", async () => {
@@ -758,33 +812,6 @@ describe("PluginHost", () => {
       expect(mismatches).toEqual([]);
       expect(session.conversationId).toBe(b);
       expect(shownText()).toBe("B");
-    });
-
-    test("deleting a conversation while its message is being stored keeps it deleted", async () => {
-      const storage = new MemoryStorage();
-      const { session, store, respond, send } = await setup([], storage);
-      respond([fauxText("ok")], [fauxText("ok")]);
-      await send("First");
-      const id = session.conversationId;
-
-      // Hold the next commit until the conversation has been deleted.
-      const commit = storage.commit.bind(storage);
-      const held = Promise.withResolvers<void>();
-      let holding = true;
-      storage.commit = async (...args) => {
-        if (holding) {
-          holding = false;
-          await held.promise;
-        }
-        return commit(...args);
-      };
-      const pending = session.prompt("Second");
-      await vi.waitFor(() => expect(holding).toBe(false));
-      const deleted = session.delete(id);
-      held.resolve();
-      await Promise.all([pending, deleted]);
-
-      expect(store.get(historyAtom).some((entry) => entry.id === id)).toBe(false);
     });
   });
 });

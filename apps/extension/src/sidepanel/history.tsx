@@ -1,14 +1,15 @@
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { useAtomValue } from "jotai";
-import { CheckIcon, PencilIcon, Trash2Icon, XIcon } from "lucide-react";
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { CheckIcon, PencilIcon, XIcon } from "lucide-react";
+import { useState, type KeyboardEvent } from "react";
 
-import { Button } from "@/components/ui/button";
+import { IconButton } from "@/components/icon-button";
+import { PageHeader } from "@/components/page-header";
 import { Input } from "@/components/ui/input";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
 import type { RelayApp } from "../core/app.ts";
+import { errorMessage } from "../core/errors.ts";
 import { historyAtom, type HistoryEntry } from "../core/history.ts";
 
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
@@ -23,51 +24,18 @@ function when(time: number): string {
   return new Date(time).toLocaleDateString();
 }
 
-function IconAction({
-  label,
-  onClick,
-  children,
-  className,
-}: {
-  label: string;
-  onClick: () => void;
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={label}
-            className={className}
-            onClick={onClick}
-          />
-        }
-      >
-        {children}
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  );
-}
-
 function Row({
   entry,
   current,
   open,
   rename,
-  remove,
 }: {
   entry: HistoryEntry;
   current: boolean;
   open: () => void;
   rename: (title: string) => void;
-  remove: () => void;
 }) {
-  const [mode, setMode] = useState<"view" | "rename" | "delete">("view");
+  const [mode, setMode] = useState<"view" | "rename">("view");
   const [title, setTitle] = useState(entry.title);
 
   if (mode === "rename") {
@@ -90,26 +58,12 @@ function Row({
           onFocus={(event) => event.target.select()}
           className="h-7"
         />
-        <IconAction label="Save" onClick={save}>
+        <IconButton label="Save" onClick={save}>
           <CheckIcon />
-        </IconAction>
-        <IconAction label="Cancel" onClick={() => setMode("view")}>
+        </IconButton>
+        <IconButton label="Cancel" onClick={() => setMode("view")}>
           <XIcon />
-        </IconAction>
-      </li>
-    );
-  }
-
-  if (mode === "delete") {
-    return (
-      <li className="flex items-center gap-2 rounded-lg bg-destructive/10 py-1.5 pr-1 pl-3">
-        <span className="min-w-0 flex-1 truncate text-sm">Delete “{entry.title}”?</span>
-        <Button variant="destructive" size="xs" onClick={remove}>
-          Delete
-        </Button>
-        <Button variant="ghost" size="xs" onClick={() => setMode("view")}>
-          Cancel
-        </Button>
+        </IconButton>
       </li>
     );
   }
@@ -130,29 +84,21 @@ function Row({
         <span className="w-full truncate text-sm">{entry.title}</span>
         <span className="text-xs text-muted-foreground">{when(entry.updatedAt)}</span>
       </button>
-      <div className="flex opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100">
-        <IconAction
-          label="Rename"
-          onClick={() => {
-            setTitle(entry.title);
-            setMode("rename");
-          }}
-        >
-          <PencilIcon />
-        </IconAction>
-        <IconAction
-          label="Delete"
-          className="hover:text-destructive"
-          onClick={() => setMode("delete")}
-        >
-          <Trash2Icon />
-        </IconAction>
-      </div>
+      <IconButton
+        label="Rename"
+        className="opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100"
+        onClick={() => {
+          setTitle(entry.title);
+          setMode("rename");
+        }}
+      >
+        <PencilIcon />
+      </IconButton>
     </li>
   );
 }
 
-/** Past conversations: search, open, rename and delete them. */
+/** Past conversations: search, open and rename them. Clearing them all is in settings. */
 export function HistoryView({ app, close }: { app: RelayApp; close: () => void }) {
   const entries = useAtomValue(historyAtom);
   const [query, setQuery] = useState("");
@@ -162,18 +108,12 @@ export function HistoryView({ app, close }: { app: RelayApp; close: () => void }
     ? entries.filter((entry) => entry.title.toLocaleLowerCase().includes(needle))
     : entries;
 
-  const report = (error: unknown) =>
-    ui.notify(error instanceof Error ? error.message : String(error), "error");
+  const report = (error: unknown) => ui.notify(errorMessage(error), "error");
   const open = (id: ConversationId) => session.open(id).then(close, report);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex items-center justify-between gap-2 border-b p-2 pl-3">
-        <h1 className="font-heading text-base font-medium">Conversations</h1>
-        <Button variant="outline" size="sm" onClick={close}>
-          Done
-        </Button>
-      </header>
+      <PageHeader title="Conversations" close={close} />
       <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
         <Input
           type="search"
@@ -196,7 +136,6 @@ export function HistoryView({ app, close }: { app: RelayApp; close: () => void }
                 current={entry.id === session.conversationId}
                 open={() => void open(entry.id)}
                 rename={(title) => void session.rename(entry.id, title).catch(report)}
-                remove={() => void session.delete(entry.id).catch(report)}
               />
             ))}
           </ul>

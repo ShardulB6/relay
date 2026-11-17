@@ -56,8 +56,11 @@ export class Attachments {
     return new File([Uint8Array.fromBase64(stored.data)], name, { type: stored.type });
   }
 
-  delete(conversationId: ConversationId): Promise<void> {
-    return this.#change(() => this.#store.delete(String(conversationId)));
+  /** Delete the files of every conversation. */
+  clear(): Promise<void> {
+    return this.#change(async () => {
+      for (const key of await this.#store.keys()) await this.#store.delete(key);
+    });
   }
 
   #change<T>(change: () => Promise<T>): Promise<T> {
