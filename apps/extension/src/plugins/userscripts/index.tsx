@@ -1,4 +1,4 @@
-import { Type, type TSchema } from "@earendil-works/pi-ai";
+import { arr, bool, obj, str, type Schema } from "@earendil-works/pi-schema";
 
 import { definePlugin, defineTool, type Tool } from "../../core/plugin.ts";
 import { userscripts } from "./client.ts";
@@ -12,11 +12,11 @@ import {
 import { UserScriptsSettings } from "./settings.tsx";
 
 /** Userscript tools are called from scripts, next to the browser tools that inspect the page. */
-function scriptTool<P extends TSchema>(tool: Omit<Tool<P>, "callers">): Tool<P> {
+function scriptTool<P extends Schema>(tool: Omit<Tool<P>, "callers">): Tool<P> {
   return defineTool({ ...tool, callers: ["scripts"] });
 }
 
-const Id = Type.Object({ id: Type.String() });
+const Id = obj({ id: str() });
 
 export default definePlugin({
   id: "userscripts",
@@ -27,8 +27,8 @@ export default definePlugin({
       scriptTool({
         name: "userscripts_list",
         description: "Every saved userscript, without its code.",
-        parameters: Type.Object({}),
-        returns: Type.Array(UserScriptSummarySchema),
+        parameters: obj({}),
+        returns: arr(UserScriptSummarySchema),
         execute: () => userscripts.list(),
       }),
       scriptTool({
@@ -48,7 +48,7 @@ export default definePlugin({
       scriptTool({
         name: "userscripts_set_enabled",
         description: "Turn a userscript on or off.",
-        parameters: Type.Object({ id: Type.String(), enabled: Type.Boolean() }),
+        parameters: obj({ id: str(), enabled: bool() }),
         returns: UserScriptDetailsSchema,
         execute: ({ id, enabled }) => userscripts.setEnabled(id, enabled),
       }),
@@ -56,13 +56,13 @@ export default definePlugin({
         name: "userscripts_remove",
         description: "Delete a userscript.",
         parameters: Id,
-        returns: Type.Object({ removed: Type.String(), message: Type.String() }),
+        returns: obj({ removed: str(), message: str() }),
         execute: ({ id }) => userscripts.remove(id),
       }),
       scriptTool({
         name: "userscripts_status",
         description: "Whether Chrome lets Relay run userscripts.",
-        parameters: Type.Object({}),
+        parameters: obj({}),
         returns: UserScriptsStatusSchema,
         execute: () => userscripts.status(),
       }),

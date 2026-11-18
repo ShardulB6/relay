@@ -9,7 +9,6 @@ import {
   fauxProvider,
   fauxText,
   fauxToolCall,
-  Type,
   type Context,
   type ToolResultMessage,
 } from "@earendil-works/pi-ai";
@@ -19,6 +18,7 @@ import {
   Harness,
   MemoryStorage,
 } from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { expect, test } from "vite-plus/test";
 
@@ -44,7 +44,7 @@ async function runScript(code: string) {
     defineTool({
       name: "value_of",
       description: "Returns a value of the given kind.",
-      parameters: Type.Object({ kind: Type.String() }),
+      parameters: obj({ kind: str() }),
       callers: ["scripts"],
       execute: async ({ kind }) => {
         if (kind === "fail") throw new Error("value_of broke");
@@ -117,7 +117,7 @@ test("a tool's callers decide whether the model, scripts, or both may call it", 
       defineTool({
         name: "t",
         description: "",
-        parameters: Type.Object({}),
+        parameters: obj({}),
         ...(callers ? { callers } : {}),
         execute: async () => "ok",
       }),

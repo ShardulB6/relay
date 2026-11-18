@@ -65,4 +65,13 @@ describe("worker SQLite transactions", () => {
     expect(() => handle!.run("INSERT INTO t VALUES (3)")).toThrow("no longer active");
     await db.close();
   });
+
+  it("count the rows a statement changed", async () => {
+    const db = await connectSqlite(inMemoryWorker(), "test");
+    await db.exec("CREATE TABLE t (v INTEGER)");
+    await db.run("INSERT INTO t VALUES (1), (2), (3)");
+    expect(await db.runCounted("UPDATE t SET v = v + 1 WHERE v > ?", 1)).toBe(2);
+    expect(await db.transaction((tx) => tx.runCounted("DELETE FROM t WHERE v = ?", 9))).toBe(0);
+    await db.close();
+  });
 });

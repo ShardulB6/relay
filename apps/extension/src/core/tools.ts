@@ -1,10 +1,11 @@
-import type { JsonValue } from "@earendil-works/chord";
-import { Type, type ImageContent } from "@earendil-works/pi-ai";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import {
   defineTool as definePiTool,
   type ToolExecutionResult,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { unknown } from "@earendil-works/pi-schema";
 
 import type { Attachments } from "./attachments.ts";
 import type { Tool } from "./plugin.ts";
@@ -50,7 +51,7 @@ export function toPiTool(tool: Tool, attachments: Attachments): ToolRegistration
     callers: (tool.callers ?? ["model", "scripts"]).map((caller) =>
       caller === "scripts" ? "tools" : "model",
     ),
-    structuredOutputSchema: tool.returns ?? Type.Unknown(),
+    structuredOutputSchema: tool.returns ?? unknown(),
     async execute(args, api, context) {
       const signal = context.abortSignal ?? NEVER_ABORTED;
       const files = {

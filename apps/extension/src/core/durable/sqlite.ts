@@ -67,6 +67,10 @@ class Executor implements SqliteExecutor {
     return this.call({ op: "run", sql, params });
   }
 
+  runCounted(sql: string, ...params: SqliteValue[]): Promise<number> {
+    return this.call({ op: "runCounted", sql, params });
+  }
+
   get<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T | undefined> {
     return this.call({ op: "get", sql, params });
   }

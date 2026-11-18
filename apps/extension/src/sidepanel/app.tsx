@@ -586,7 +586,7 @@ function Chat({
   setAttached: Dispatch<SetStateAction<Attached>>;
 }) {
   const { session } = app;
-  const isEmpty = session.view.entries.length === 0 && session.inbox.length === 0 && !session.error;
+  const isEmpty = session.entries.length === 0 && session.inbox.length === 0 && !session.error;
 
   return (
     <>

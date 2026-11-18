@@ -20,6 +20,7 @@ import { Component, useEffect, useState, type ReactNode } from "react";
 import { ToolOutput } from "@/components/tool-output";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent } from "@/components/ui/message";
@@ -34,6 +35,7 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 
 import type { RelayApp } from "../core/app.ts";
+import { errorMessage } from "../core/errors.ts";
 import { ASK_USER_TOOL, type Question } from "../core/questions.ts";
 import {
   USER_ENTRY,
@@ -334,6 +336,29 @@ function Notice({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
   );
 }
 
+/** Loads the messages before the ones shown. */
+function LoadEarlier({ app }: { app: RelayApp }) {
+  const [loading, setLoading] = useState(false);
+  const load = async () => {
+    setLoading(true);
+    try {
+      await app.session.loadEarlier();
+    } catch (error) {
+      app.ui.notify(`Loading earlier messages failed: ${errorMessage(error)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <div className="flex justify-center">
+      <Button variant="ghost" size="sm" disabled={loading} onClick={() => void load()}>
+        {loading ? <Spinner /> : null}
+        Show earlier messages
+      </Button>
+    </div>
+  );
+}
+
 /** Heads a run, how long it worked or that it is working; opens to its thinking and tools. */
 function Worked({
   label,
@@ -385,7 +410,7 @@ function Elapsed({ since }: { since: number }) {
 /** The conversation, with each tool result shown inside the call that produced it. */
 export function Transcript({ app }: { app: RelayApp }) {
   const { session } = app;
-  const { entries } = session.view;
+  const { entries } = session;
   const { generation, compactions, compactionFailure } = session.live;
   const results = new Map<string, ToolResultMessage>();
   /** Each finished run's note, by the first message it answered. */
@@ -569,6 +594,11 @@ export function Transcript({ app }: { app: RelayApp }) {
       <MessageScroller className="flex-1">
         <MessageScrollerViewport>
           <MessageScrollerContent className="gap-4 p-3">
+            {session.hasEarlier ? (
+              <MessageScrollerItem key="earlier">
+                <LoadEarlier app={app} />
+              </MessageScrollerItem>
+            ) : null}
             {rows.map((row) => (
               <MessageScrollerItem key={row.key} messageId={row.key} scrollAnchor={row.anchor}>
                 {row.node}

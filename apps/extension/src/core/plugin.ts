@@ -1,4 +1,4 @@
-import type { Static, TSchema } from "@earendil-works/pi-ai";
+import type { Schema, Static } from "@earendil-works/pi-schema";
 import type { ReactNode } from "react";
 
 import type { KeyValueStore } from "./storage.ts";
@@ -57,13 +57,13 @@ export function defineBackgroundPlugin(plugin: BackgroundPlugin): BackgroundPlug
 }
 
 /** A tool the agent can use. */
-export interface Tool<P extends TSchema = TSchema> {
+export interface Tool<P extends Schema = Schema> {
   /** Unique across plugins, e.g. "page_click". */
   name: string;
   description: string;
   parameters: P;
   /** The type of what `execute` returns, shown to scripts. */
-  returns?: TSchema;
+  returns?: Schema;
   /**
    * Who may call the tool: the model directly, scripts the model writes (`tools.<name>(args)`),
    * or both (the default).
@@ -89,7 +89,7 @@ export interface AttachedFiles {
 }
 
 /** Identity helper that infers `execute`'s argument types from `parameters`. */
-export function defineTool<P extends TSchema>(tool: Tool<P>): Tool<P> {
+export function defineTool<P extends Schema>(tool: Tool<P>): Tool<P> {
   return tool;
 }
 
@@ -115,7 +115,7 @@ export type RelayEventHandler<E extends RelayEventName> = (
 
 export interface RelayAPI {
   /** Give the agent a tool. */
-  registerTool<P extends TSchema>(tool: Tool<P>): void;
+  registerTool<P extends Schema>(tool: Tool<P>): void;
   /** Add guidance to the system prompt, after the core's own. */
   registerPromptSection(text: string): void;
   /**
