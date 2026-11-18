@@ -1,59 +1,58 @@
-import { Type, type Static } from "@earendil-works/pi-ai";
+import { arr, bool, num, obj, oneOf, opt, str, type Static } from "@earendil-works/pi-schema";
 
 import { RUN_AT } from "./protocol.ts";
 
-// The tools' schemas, kept out of protocol.ts so the service worker does not bundle TypeBox.
+// The tools' schemas, kept out of protocol.ts so the service worker does not bundle pi-schema.
 
-export const RunAtSchema = Type.Enum(RUN_AT, {
+export const RunAtSchema = oneOf(RUN_AT, {
   description: "When the script runs on a page load. Default: document_idle.",
 });
 
 const ScriptFields = {
-  id: Type.String(),
-  name: Type.String(),
-  description: Type.String(),
-  matches: Type.Array(Type.String()),
+  id: str(),
+  name: str(),
+  description: str(),
+  matches: arr(str()),
   runAt: RunAtSchema,
-  enabled: Type.Boolean(),
-  createdAt: Type.Number(),
-  updatedAt: Type.Number(),
+  enabled: bool(),
+  createdAt: num(),
+  updatedAt: num(),
 };
 
 /** A script as stored. */
-const UserScriptSchema = Type.Object({ ...ScriptFields, code: Type.String() });
+const UserScriptSchema = obj({ ...ScriptFields, code: str() });
 
-export const UserScriptSummarySchema = Type.Object({
+const SummaryFields = {
   ...ScriptFields,
-  registered: Type.Boolean({ description: "Whether Chrome runs it on matching page loads." }),
-  siteAccess: Type.Boolean({
+  registered: bool({ description: "Whether Chrome runs it on matching page loads." }),
+  siteAccess: bool({
     description:
       "Whether the user let Relay run scripts on its sites, on the userscripts settings page.",
   }),
-  error: Type.Optional(Type.String()),
-});
+  error: opt(str()),
+};
 
-export const UserScriptDetailsSchema = Type.Object({
-  ...UserScriptSummarySchema.properties,
-  code: Type.String(),
-});
+export const UserScriptSummarySchema = obj(SummaryFields);
 
-export const SaveUserScriptSchema = Type.Object({
-  id: Type.Optional(Type.String({ description: "Omit to create a script." })),
-  name: Type.String(),
-  description: Type.Optional(Type.String()),
-  code: Type.String({ description: "Plain browser JavaScript." }),
-  matches: Type.Optional(
-    Type.Array(Type.String(), {
+export const UserScriptDetailsSchema = obj({ ...SummaryFields, code: str() });
+
+export const SaveUserScriptSchema = obj({
+  id: opt(str({ description: "Omit to create a script." })),
+  name: str(),
+  description: opt(str()),
+  code: str({ description: "Plain browser JavaScript." }),
+  matches: opt(
+    arr(str(), {
       description: "HTTP(S) match patterns. Default for a new script: the active tab's site.",
     }),
   ),
-  runAt: Type.Optional(RunAtSchema),
-  enabled: Type.Optional(Type.Boolean({ description: "Default: true." })),
+  runAt: opt(RunAtSchema),
+  enabled: opt(bool({ description: "Default: true." })),
 });
 
-export const UserScriptsStatusSchema = Type.Object({
-  available: Type.Boolean(),
-  error: Type.Optional(Type.String()),
+export const UserScriptsStatusSchema = obj({
+  available: bool(),
+  error: opt(str()),
 });
 
 export type RunAt = Static<typeof RunAtSchema>;

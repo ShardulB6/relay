@@ -1,4 +1,4 @@
-import { Type, type Static } from "@earendil-works/pi-ai";
+import { arr, bool, obj, opt, str, type Static } from "@earendil-works/pi-schema";
 import { defineTool, type ConversationId, type ToolRegistration } from "@earendil-works/pi-durable";
 
 import { Emitter } from "./events.ts";
@@ -6,13 +6,13 @@ import { NEVER_ABORTED } from "./tools.ts";
 
 export const ASK_USER_TOOL = "ask_user";
 
-const QuestionSchema = Type.Object({
-  header: Type.String({ description: "A label of at most a few words, e.g. “Account”." }),
-  question: Type.String({ description: "The full question, ending with a question mark." }),
-  options: Type.Array(
-    Type.Object({
-      label: Type.String({ description: "The choice, in a few words." }),
-      description: Type.Optional(Type.String({ description: "What picking it means." })),
+const QuestionSchema = obj({
+  header: str({ description: "A label of at most a few words, e.g. “Account”." }),
+  question: str({ description: "The full question, ending with a question mark." }),
+  options: arr(
+    obj({
+      label: str({ description: "The choice, in a few words." }),
+      description: opt(str({ description: "What picking it means." })),
     }),
     {
       maxItems: 4,
@@ -20,19 +20,17 @@ const QuestionSchema = Type.Object({
         "2–4 choices, or none when the answer is something the user types, such as a number, name or date.",
     },
   ),
-  multiSelect: Type.Optional(
-    Type.Boolean({ description: "Whether the user may pick more than one option." }),
-  ),
+  multiSelect: opt(bool({ description: "Whether the user may pick more than one option." })),
 });
 
-const AskUserParameters = Type.Object({
-  questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: 4 }),
+const AskUserParameters = obj({
+  questions: arr(QuestionSchema, { minItems: 1, maxItems: 4 }),
 });
 
-const AnswerSchema = Type.Object({
-  question: Type.String(),
+const AnswerSchema = obj({
+  question: str(),
   /** The options picked and anything the user wrote instead; empty when they skipped it. */
-  answers: Type.Array(Type.String()),
+  answers: arr(str()),
 });
 
 export type Question = Static<typeof QuestionSchema>;
@@ -130,7 +128,7 @@ export function askUserTool(questions: Questions): ToolRegistration {
     name: ASK_USER_TOOL,
     description: `Ask the user 1–4 multiple-choice questions and wait for the answers. Use it when you need a decision only the user can make, are unsure what they want, or need their go-ahead before something hard to undo; do not use it when a sensible default exists. Give a question 2–4 options when it has a few likely answers, and none when the user must type the answer (a number, a name, a date): options that only stand in for typing it, such as "Enter my GPA", cannot answer it. The user can always write their own answer instead of picking.`,
     parameters: AskUserParameters,
-    structuredOutputSchema: Type.Array(AnswerSchema),
+    structuredOutputSchema: arr(AnswerSchema),
     replay: "safe",
     async execute(args, api, context) {
       const result = await questions.ask(

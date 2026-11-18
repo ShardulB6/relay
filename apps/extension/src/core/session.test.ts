@@ -5,7 +5,6 @@ import {
   fauxProvider,
   fauxText,
   fauxToolCall,
-  Type,
   type Context,
   type Message,
 } from "@earendil-works/pi-ai";
@@ -16,6 +15,7 @@ import {
   MemoryStorage,
   type ConversationId,
 } from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
 import { createStore } from "jotai";
 import { describe, expect, test, vi } from "vite-plus/test";
 
@@ -93,7 +93,7 @@ async function setup(plugins: RelayPlugin[] = [], storage = new MemoryStorage())
 const echoTool = defineTool({
   name: "echo",
   description: "Returns its input",
-  parameters: Type.Object({ value: Type.String() }),
+  parameters: obj({ value: str() }),
   execute: async ({ value }) => {
     if (value === "fail") throw new Error("echo broke");
     return value === "object" ? { echoed: true } : `echo:${value}`;
@@ -150,7 +150,7 @@ describe("AgentSession", () => {
     const failed = lastToolResult(requests[3]!.messages);
     expect(failed).toMatchObject({ isError: true });
     expect(JSON.stringify(failed!.content)).toContain("echo broke");
-    expect(session.view.entries.at(-1)?.model?.[0]).toMatchObject({
+    expect(session.entries.at(-1)?.model?.[0]).toMatchObject({
       role: "assistant",
       stopReason: "stop",
     });
@@ -173,7 +173,7 @@ describe("AgentSession", () => {
     const user = lastUser(requests[0]!.messages);
     expect(user.content).toContain("Active tab: example.com");
     expect(user.content).toMatch(/\n\nhello$/);
-    expect(session.view.entries.find((entry) => entry.kind === USER_ENTRY)?.data).toEqual({
+    expect(session.entries.find((entry) => entry.kind === USER_ENTRY)?.data).toEqual({
       text: "hello",
       documents: [],
     });
@@ -216,7 +216,7 @@ describe("AgentSession", () => {
     await send("hello");
 
     expect(notices.join()).toContain("plugin bug");
-    expect(session.view.entries.at(-1)?.model?.[0]).toMatchObject({ stopReason: "stop" });
+    expect(session.entries.at(-1)?.model?.[0]).toMatchObject({ stopReason: "stop" });
   });
 
   test("tells plugins when a run ends", async () => {
@@ -244,15 +244,13 @@ describe("AgentSession", () => {
 
     await send("go");
     await vi.waitFor(() =>
-      expect(session.view.entries.some((entry) => entry.kind === WORKED_ENTRY)).toBe(true),
+      expect(session.entries.some((entry) => entry.kind === WORKED_ENTRY)).toBe(true),
     );
 
-    const answer = session.view.entries.findLast(
-      (entry) => entry.model?.[0]?.role === "assistant",
-    )!;
-    const notes = session.view.entries.filter((entry) => entry.kind === WORKED_ENTRY);
+    const answer = session.entries.findLast((entry) => entry.model?.[0]?.role === "assistant")!;
+    const notes = session.entries.filter((entry) => entry.kind === WORKED_ENTRY);
     expect(notes).toHaveLength(1);
-    const input = session.view.entries.find((entry) => entry.kind === USER_ENTRY)!;
+    const input = session.entries.find((entry) => entry.kind === USER_ENTRY)!;
     expect(notes[0]!.data).toEqual({
       durationMs: expect.any(Number),
       input: input.id,
@@ -267,7 +265,7 @@ describe("AgentSession", () => {
     const waitTool = defineTool({
       name: "wait",
       description: "Waits",
-      parameters: Type.Object({}),
+      parameters: obj({}),
       execute: async () => {
         await held;
         return "waited";
@@ -279,14 +277,14 @@ describe("AgentSession", () => {
     respond([fauxToolCall("wait", {}), { stopReason: "toolUse" }], [fauxText("done")]);
 
     await session.prompt("go");
-    const input = session.view.entries.find((entry) => entry.kind === USER_ENTRY)!;
+    const input = session.entries.find((entry) => entry.kind === USER_ENTRY)!;
     await vi.waitFor(() => expect(session.runStart).toBe(input.id));
 
     // Kept after the run ends until its note lands, so the transcript can keep it folded.
     const cleared: boolean[] = [];
     session.onChange.on(() => {
       if (session.runStart === undefined) {
-        cleared.push(session.view.entries.some((entry) => entry.kind === WORKED_ENTRY));
+        cleared.push(session.entries.some((entry) => entry.kind === WORKED_ENTRY));
       }
     });
     release();
@@ -327,11 +325,32 @@ describe("AgentSession", () => {
 
     await session.reset();
     expect(session.conversationId).not.toBe(first);
-    expect(session.view.entries).toHaveLength(0);
+    expect(session.entries).toHaveLength(0);
 
     const reopened = new AgentSession({ attachments, harness, host, models, questions, store });
     await reopened.start();
     expect(reopened.conversationId).toBe(session.conversationId);
+  });
+
+  test("opens a long conversation at its newest messages and loads earlier ones", async () => {
+    const { session, harness, host, models, questions, store, respond, send } = await setup();
+    const messages = Array.from({ length: 40 }, (_, i) => `message ${i}`);
+    respond(...messages.map((): Parameters<typeof fauxAssistantMessage> => [fauxText("ok")]));
+    for (const message of messages) await send(message);
+
+    const reopened = new AgentSession({ attachments, harness, host, models, questions, store });
+    await reopened.start();
+    const typed = () =>
+      reopened.entries
+        .filter((entry) => entry.kind === USER_ENTRY)
+        .map((entry) => (entry.data as { text: string }).text);
+    expect(reopened.hasEarlier).toBe(true);
+    expect(typed().at(-1)).toBe("message 39");
+    expect(typed()).not.toContain("message 0");
+
+    while (reopened.hasEarlier) await reopened.loadEarlier();
+    expect(typed()).toEqual(messages);
+    expect(reopened.entries).toEqual(session.entries);
   });
 
   test("Stop ends a plugin tool that ignores its abort signal", async () => {
@@ -343,7 +362,7 @@ describe("AgentSession", () => {
           defineTool({
             name: "hang",
             description: "Never returns",
-            parameters: Type.Object({}),
+            parameters: obj({}),
             execute: () => {
               started();
               return new Promise(() => {});
@@ -383,7 +402,7 @@ describe("AgentSession", () => {
     expect(content).toContain(
       '<document name="a &quot;b&quot;.pdf">\n[Page 1]\nHello <\\/document> & bye\n</document>\n\nSummarize',
     );
-    const entry = session.view.entries.find((candidate) => candidate.kind === USER_ENTRY);
+    const entry = session.entries.find((candidate) => candidate.kind === USER_ENTRY);
     expect(entry?.data).toEqual({
       text: "Summarize",
       documents: [{ name: 'a "b".pdf', pages: 2 }],
@@ -397,7 +416,7 @@ describe("AgentSession", () => {
         defineTool({
           name: "read_file",
           description: "Reads an attached file.",
-          parameters: Type.Object({}),
+          parameters: obj({}),
           execute: async (_args, { files: attached }) => {
             files.push(await attached.get("cv.pdf"));
           },
@@ -553,7 +572,7 @@ describe("AgentSession", () => {
     await harness.waitForIdle(context);
 
     expect(session.conversationId).not.toBe(first);
-    expect(session.view.entries).toHaveLength(0);
+    expect(session.entries).toHaveLength(0);
     expect(requests).toHaveLength(0);
   });
 });
@@ -800,7 +819,7 @@ describe("PluginHost", () => {
       const [a, b] = [...texts.keys()];
 
       const shownText = () =>
-        (session.view.entries.find((entry) => entry.kind === USER_ENTRY)?.data as { text: string })
+        (session.entries.find((entry) => entry.kind === USER_ENTRY)?.data as { text: string })
           ?.text;
       const mismatches: (string | undefined)[] = [];
       const off = session.onChange.on(() => {

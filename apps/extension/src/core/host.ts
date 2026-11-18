@@ -1,7 +1,6 @@
 import {
   defineExtension,
   section,
-  type AgentEvent,
   type Extension,
   type Registry,
 } from "@earendil-works/pi-durable";
@@ -147,9 +146,9 @@ export class PluginHost {
     }
   }
 
-  /** Pass on the agent events plugins can handle. */
-  async notify(event: AgentEvent): Promise<void> {
-    if (event.type === "run_end") await this.#run("run_end", {});
+  /** Tell plugins the agent finished working on the user's messages. */
+  async runEnded(): Promise<void> {
+    await this.#run("run_end", {});
   }
 
   /** Context plugins add to a message before it is sent. */

@@ -1,4 +1,4 @@
-import { Type, type Static } from "@earendil-works/pi-ai";
+import { bool, int, obj, str, type Static } from "@earendil-works/pi-schema";
 import {
   connect,
   ExtensionTransport,
@@ -6,12 +6,12 @@ import {
   type Page,
 } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 
-export const TabSchema = Type.Object({
-  id: Type.Integer(),
-  title: Type.String(),
-  url: Type.String(),
-  active: Type.Boolean(),
-  windowId: Type.Integer(),
+export const TabSchema = obj({
+  id: int(),
+  title: str(),
+  url: str(),
+  active: bool(),
+  windowId: int(),
 });
 
 export type TabInfo = Static<typeof TabSchema>;

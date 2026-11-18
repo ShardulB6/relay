@@ -1,4 +1,16 @@
-import { Type, type ImageContent, type TSchema } from "@earendil-works/pi-ai";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import {
+  arr,
+  bool,
+  int,
+  lit,
+  nullable,
+  obj,
+  opt,
+  str,
+  unknown,
+  type Schema,
+} from "@earendil-works/pi-schema";
 import type {
   ElementHandle,
   Keyboard,
@@ -12,7 +24,7 @@ import { resolveRefInPage, snapshotInPage } from "./snapshot.ts";
 import { tabInfo, TabSchema, type AttachedTabs } from "./tabs.ts";
 
 /** A browser tool: only scripts call it, so one script can chain many browser actions. */
-function scriptTool<P extends TSchema>(tool: Omit<Tool<P>, "callers">): Tool<P> {
+function scriptTool<P extends Schema>(tool: Omit<Tool<P>, "callers">): Tool<P> {
   return defineTool({ ...tool, callers: ["scripts"] });
 }
 
@@ -34,24 +46,18 @@ function assertControllable(url: string): void {
   );
 }
 
-const TabId = Type.Optional(
-  Type.Integer({ description: "Tab from tools.tabs_*. Default: the active tab." }),
-);
+const TabId = opt(int({ description: "Tab from tools.tabs_*. Default: the active tab." }));
 const Target = {
-  ref: Type.Optional(Type.String({ description: 'Ref from the latest snapshot, e.g. "e12".' })),
-  selector: Type.Optional(
-    Type.String({ description: "CSS selector; waits up to 10s for a match." }),
-  ),
+  ref: opt(str({ description: 'Ref from the latest snapshot, e.g. "e12".' })),
+  selector: opt(str({ description: "CSS selector; waits up to 10s for a match." })),
   tabId: TabId,
 };
-const Navigation = Type.Optional(
-  Type.Boolean({ description: "Wait for the navigation this action triggers." }),
-);
+const Navigation = opt(bool({ description: "Wait for the navigation this action triggers." }));
 /** An image block, which scripts show to the model with `image(block)`. */
-const Image = Type.Object({
-  type: Type.Literal("image"),
-  data: Type.String(),
-  mimeType: Type.String(),
+const Image = obj({
+  type: lit("image"),
+  data: str(),
+  mimeType: str(),
 });
 
 async function activeTabId(): Promise<number> {
@@ -265,15 +271,15 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
     scriptTool({
       name: "tabs_list",
       description: "All open tabs.",
-      parameters: Type.Object({}),
-      returns: Type.Array(TabSchema),
+      parameters: obj({}),
+      returns: arr(TabSchema),
       execute: async () => (await chrome.tabs.query({})).map(tabInfo),
     }),
     scriptTool({
       name: "tabs_current",
       description: "The tab the user is looking at.",
-      parameters: Type.Object({}),
-      returns: Type.Union([TabSchema, Type.Null()]),
+      parameters: obj({}),
+      returns: nullable(TabSchema),
       execute: async () => {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         return tab ? tabInfo(tab) : null;
@@ -282,7 +288,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
     scriptTool({
       name: "tabs_open",
       description: "Open a new tab and wait for it to load. Pass its id as tabId to page tools.",
-      parameters: Type.Object({ url: Type.String(), active: Type.Optional(Type.Boolean()) }),
+      parameters: obj({ url: str(), active: opt(bool()) }),
       returns: TabSchema,
       execute: async ({ url, active = true }, { signal }) => {
         assertControllable(url);
@@ -297,7 +303,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
     scriptTool({
       name: "tabs_activate",
       description: "Bring a tab to the front.",
-      parameters: Type.Object({ tabId: Type.Integer() }),
+      parameters: obj({ tabId: int() }),
       execute: async ({ tabId }) => {
         const tab = await chrome.tabs.update(tabId, { active: true });
         if (tab) await chrome.windows.update(tab.windowId, { focused: true });
@@ -306,7 +312,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
     scriptTool({
       name: "tabs_close",
       description: "Close a tab.",
-      parameters: Type.Object({ tabId: Type.Integer() }),
+      parameters: obj({ tabId: int() }),
       execute: ({ tabId }) => chrome.tabs.remove(tabId),
     }),
 
@@ -314,12 +320,10 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       name: "page_snapshot",
       description:
         "A compact text view of the page: headings, text, and interactive elements labelled with refs such as [e12]. Refs go stale after a navigation or a new snapshot.",
-      parameters: Type.Object({
-        within: Type.Optional(
-          Type.String({ description: "CSS selector that scopes the snapshot." }),
-        ),
-        interactiveOnly: Type.Optional(Type.Boolean()),
-        maxChars: Type.Optional(Type.Integer({ description: "Default 12000." })),
+      parameters: obj({
+        within: opt(str({ description: "CSS selector that scopes the snapshot." })),
+        interactiveOnly: opt(bool()),
+        maxChars: opt(int({ description: "Default 12000." })),
         tabId: TabId,
       }),
       execute: ({ tabId, ...options }, { signal }) =>
@@ -328,8 +332,8 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
     scriptTool({
       name: "page_goto",
       description: "Navigate and wait for the page to load.",
-      parameters: Type.Object({ url: Type.String(), tabId: TabId }),
-      returns: Type.Object({ url: Type.String(), title: Type.String() }),
+      parameters: obj({ url: str(), tabId: TabId }),
+      returns: obj({ url: str(), title: str() }),
       execute: async ({ url, tabId }, { signal }) => {
         assertControllable(url);
         return withPage(tabs, signal, tabId, async (target, signal) => {
@@ -341,13 +345,13 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
     scriptTool({
       name: "page_click",
       description: "Click an element.",
-      parameters: Type.Object({ ...Target, navigation: Navigation }),
+      parameters: obj({ ...Target, navigation: Navigation }),
       execute: (input, { signal }) => act(tabs, input, signal, (handle) => handle.click()),
     }),
     scriptTool({
       name: "page_fill",
       description: "Replace the value of a text field, select, or contenteditable element.",
-      parameters: Type.Object({ ...Target, text: Type.String() }),
+      parameters: obj({ ...Target, text: str() }),
       execute: (input, { signal }) =>
         act(tabs, input, signal, async (handle, signal) => {
           await assertFits(handle, input.text);
@@ -357,7 +361,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
     scriptTool({
       name: "page_type",
       description: "Type text into an element, after its current value.",
-      parameters: Type.Object({ ...Target, text: Type.String() }),
+      parameters: obj({ ...Target, text: str() }),
       execute: (input, { signal }) =>
         act(tabs, input, signal, async (handle) => {
           await assertFits(handle, input.text);
@@ -368,7 +372,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       name: "page_press",
       description:
         'Press a key such as "Enter", "Tab" or "ArrowDown", or a combination such as "ControlOrMeta+A" (Command on macOS, Control elsewhere), on an element, or on the focused element when no target is given.',
-      parameters: Type.Object({ ...Target, key: Type.String(), navigation: Navigation }),
+      parameters: obj({ ...Target, key: str(), navigation: Navigation }),
       execute: (input, { signal }) => {
         if (input.ref || input.selector) {
           return act(tabs, input, signal, async (handle) => {
@@ -389,9 +393,9 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       name: "page_upload",
       description:
         'Upload a file the user attached into a file upload field, as if they had picked it. Target the <input type="file">, or the button or label that opens it.',
-      parameters: Type.Object({
+      parameters: obj({
         ...Target,
-        name: Type.String({ description: 'The attached file\'s name, e.g. "resume.pdf".' }),
+        name: str({ description: 'The attached file\'s name, e.g. "resume.pdf".' }),
       }),
       execute: async (input, { signal, files }) => {
         const file = await files.get(input.name);
@@ -417,23 +421,23 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
     scriptTool({
       name: "page_select",
       description: "Choose options of a <select> by value. Returns the selected values.",
-      parameters: Type.Object({ ...Target, values: Type.Array(Type.String()) }),
-      returns: Type.Array(Type.String()),
+      parameters: obj({ ...Target, values: arr(str()) }),
+      returns: arr(str()),
       execute: (input, { signal }) =>
         act(tabs, input, signal, (handle) => handle.select(...input.values)),
     }),
     scriptTool({
       name: "page_hover",
       description: "Move the mouse over an element.",
-      parameters: Type.Object(Target),
+      parameters: obj(Target),
       execute: (input, { signal }) => act(tabs, input, signal, (handle) => handle.hover()),
     }),
     scriptTool({
       name: "page_evaluate",
       description:
         "Evaluate a JavaScript expression in the page and return its JSON value. Promises are awaited. Use an IIFE for statements: (() => { ... })().",
-      parameters: Type.Object({ expression: Type.String(), tabId: TabId }),
-      returns: Type.Unknown(),
+      parameters: obj({ expression: str(), tabId: TabId }),
+      returns: unknown(),
       execute: ({ expression, tabId }, { signal }) =>
         withPage(tabs, signal, tabId, (target) => target.evaluate(expression)),
     }),
@@ -441,10 +445,10 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       name: "page_wait_for",
       description:
         "Wait until a selector matches a visible element, or for the next navigation. Default timeout 30000ms.",
-      parameters: Type.Object({
-        selector: Type.Optional(Type.String()),
-        navigation: Type.Optional(Type.Boolean()),
-        timeoutMs: Type.Optional(Type.Integer()),
+      parameters: obj({
+        selector: opt(str()),
+        navigation: opt(bool()),
+        timeoutMs: opt(int()),
         tabId: TabId,
       }),
       execute: ({ selector, navigation, timeoutMs, tabId }, { signal }) =>
@@ -464,7 +468,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       name: "page_screenshot",
       description:
         "Capture the viewport, the full page, or one element, as an image block. Show it to yourself with image(block). Prefer page_snapshot() or page_evaluate() for reading text.",
-      parameters: Type.Object({ ...Target, fullPage: Type.Optional(Type.Boolean()) }),
+      parameters: obj({ ...Target, fullPage: opt(bool()) }),
       returns: Image,
       execute: ({ ref, selector, tabId, fullPage }, { signal }): Promise<ImageContent> =>
         withPage(tabs, signal, tabId, async (target, signal) => {
@@ -486,7 +490,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
     scriptTool({
       name: "sleep",
       description: "Wait for some milliseconds, e.g. for a page to settle.",
-      parameters: Type.Object({ ms: Type.Integer({ minimum: 0, maximum: 60_000 }) }),
+      parameters: obj({ ms: int({ minimum: 0, maximum: 60_000 }) }),
       execute: ({ ms }, { signal }) =>
         new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, ms);

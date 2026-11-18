@@ -1,4 +1,3 @@
-import type { AttachedReplicatedState } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   clampThinkingLevel,
@@ -9,19 +8,20 @@ import {
   type UserMessage,
 } from "@earendil-works/pi-ai";
 import {
+  ConversationTranscript,
   section,
-  watchEvents,
-  type AgentEventStream,
   type AgentState,
   type Conversation,
   type ConversationId,
-  type ConversationView,
+  type ConversationWatch,
   type EntryId,
+  type EntryRecord,
   type Extension,
   type Harness,
   type InboxState,
+  type LiveRun,
   type LiveState,
-  type SubmissionId,
+  type TranscriptView,
 } from "@earendil-works/pi-durable";
 import { storage } from "@wxt-dev/storage";
 import type { Store } from "jotai";
@@ -197,12 +197,17 @@ export class AgentSession {
   /** A failure that never reached the conversation (e.g. no model configured). */
   error?: string;
   #conversation?: Conversation;
-  #view?: AttachedReplicatedState<ConversationView>;
-  #events?: AgentEventStream;
+  #watch?: ConversationWatch;
+  #transcript?: ConversationTranscript;
+  #view?: TranscriptView;
+  /** `#view`'s entries, without its gaps and "earlier" marker. */
+  #entries: readonly EntryRecord[] = [];
   /** Counts calls to `#show`; when they overlap, only the latest is shown. */
   #shows = 0;
-  /** The running run's first input, and the entry it was placed as once that is looked up. */
-  #run?: { input: SubmissionId; entry?: EntryId; ended?: boolean };
+  /** The run last seen in `pi.live`, to tell when it ends. */
+  #liveRun?: LiveRun;
+  /** The run the transcript heads by its first entry, kept a while after it ends (`runStart`). */
+  #run?: { first?: EntryId; ended?: boolean };
   #deps: SessionDependencies;
 
   constructor(deps: SessionDependencies) {
@@ -215,11 +220,26 @@ export class AgentSession {
     return this.#open().id;
   }
 
-  /** The active transcript and the conversation's documents (`pi.live`, `pi.inbox`, ...). */
-  get view(): ConversationView {
-    const value = this.#view?.value;
-    if (!value) throw new Error("The conversation is not open yet");
-    return value;
+  /**
+   * The transcript loaded so far and the conversation's documents (`pi.live`, `pi.inbox`, ...).
+   * Opening a conversation loads its newest entries; `loadEarlier` loads more.
+   */
+  get view(): TranscriptView {
+    if (!this.#view) throw new Error("The conversation is not open yet");
+    return this.#view;
+  }
+
+  /**
+   * The entries loaded so far, oldest first: the conversation's history, with compaction summaries
+   * where they were written.
+   */
+  get entries(): readonly EntryRecord[] {
+    return this.#entries;
+  }
+
+  /** Whether the conversation has entries before the loaded ones. */
+  get hasEarlier(): boolean {
+    return this.view.items[0]?.kind === "earlier";
   }
 
   /** The running generation and tool calls. */
@@ -247,7 +267,7 @@ export class AgentSession {
    * showing it as one run.
    */
   get runStart(): EntryId | undefined {
-    return this.#run?.entry;
+    return this.#run?.first;
   }
 
   /** The selected model, if its provider is registered. */
@@ -326,6 +346,14 @@ export class AgentSession {
     }
   }
 
+  /** Load the entries before the loaded ones. */
+  async loadEarlier(): Promise<void> {
+    const transcript = this.#transcript;
+    if (!transcript) return;
+    const view = await transcript.loadEarlier(context);
+    if (transcript === this.#transcript) this.#setView(view);
+  }
+
   async abort(): Promise<void> {
     await this.#open().abort(context);
   }
@@ -371,60 +399,76 @@ export class AgentSession {
 
   /**
    * Show `conversation` and remember it for the next start. Its view is loaded before anything
-   * switches, so the conversation, its transcript and its events always change together; when
-   * calls overlap (two quick clicks in the history), only the latest one is shown.
+   * switches, so the conversation and its transcript always change together; when calls overlap
+   * (two quick clicks in the history), only the latest one is shown.
    */
   async #show(conversation: Conversation) {
-    const { harness, host } = this.#deps;
     const show = ++this.#shows;
-    const view = await conversation.viewState(context);
-    let events: AgentEventStream;
-    try {
-      events = await watchEvents(harness, conversation.id, context);
-    } catch (error) {
-      view.dispose();
-      throw error;
-    }
+    const transcript = new ConversationTranscript((query, limit, ctx) =>
+      conversation.entries(query, limit, undefined, ctx),
+    );
+    const watch = await conversation.watch(context);
     if (show !== this.#shows) {
-      view.dispose();
-      await events.stop();
+      await watch.stop();
       return;
     }
 
-    const previous = { view: this.#view, events: this.#events };
+    const previous = this.#watch;
     this.#conversation = conversation;
-    this.#view = view;
-    this.#events = events;
+    this.#watch = watch;
+    this.#transcript = transcript;
     this.#run = undefined;
+    this.#setView(transcript.merge(watch.value));
+    this.#liveRun = this.live.run;
     this.#trackRun();
     // Written in show order, so the last conversation shown is the one stored.
     const stored = conversationItem.setValue(conversation.id);
-    view.subscribe(() => {
+    watch.start(async (call) => {
+      if (call.kind !== "value") return;
+      this.#setView(transcript.merge(call.value));
+      const ended = this.#liveRun;
+      this.#liveRun = this.live.run;
       this.#trackRun();
       this.onChange.emit();
-    });
-    events.start(async (batch) => {
-      for (const event of batch) {
-        if (event.type === "run_end") await this.#recordWorked(conversation, event.inputs);
-        await host.notify(event);
+      // A run is known by its first entry: the next one can start in the commit that ends it.
+      if (ended && ended.first !== this.#liveRun?.first) {
+        // Not awaited, so slow plugin handlers do not hold back the transcript.
+        void this.#runEnded(conversation, ended);
       }
     });
     this.onChange.emit();
 
-    previous.view?.dispose();
-    await previous.events?.stop();
+    await previous?.stop();
     await stored;
   }
 
-  /** Look up the message a newly started run began with, for the transcript to head it. */
+  #setView(view: TranscriptView) {
+    if (view === this.#view) return;
+    this.#view = view;
+    this.#entries = view.items.flatMap((item) => (item.kind === "entry" ? [item.entry] : []));
+    // A gap is left only after the panel fell behind; fill it so the transcript stays whole.
+    const gap = view.items.find((item) => item.kind === "gap");
+    const transcript = this.#transcript;
+    if (gap?.kind !== "gap" || !transcript) return;
+    void transcript.fillGap(gap, context).then(
+      (filled) => {
+        if (transcript !== this.#transcript) return;
+        this.#setView(filled);
+        this.onChange.emit();
+      },
+      (error) => console.error("[relay] Loading missing messages failed", error),
+    );
+  }
+
+  /** Keep the running run, for the transcript to head it by its first entry. */
   #trackRun() {
-    const input = this.live.run?.inputs[0];
-    if (input === undefined && this.#run) {
+    const live = this.#liveRun;
+    if (live === undefined && this.#run) {
       const run = this.#run;
-      if (run.entry === undefined || this.#hasNote(run.entry)) {
+      if (run.first === undefined || this.#hasNote(run.first)) {
         this.#run = undefined;
       } else if (!run.ended) {
-        // A note can fail or never be written (its run_end missed), so don't wait on it forever.
+        // A note can fail or never be written (its end missed), so don't wait on it forever.
         run.ended = true;
         setTimeout(() => {
           if (this.#run !== run) return;
@@ -434,40 +478,31 @@ export class AgentSession {
       }
       return;
     }
-    if (input === this.#run?.input) return;
-    const run =
-      input === undefined ? undefined : { input, entry: undefined as EntryId | undefined };
-    this.#run = run;
-    if (!run) return;
-    void (async () => {
-      const record = await (
-        await this.#deps.harness.submission(run.input, context)
-      )?.status(context);
-      if (this.#run !== run || record?.entry === undefined) return;
-      run.entry = record.entry;
-      this.onChange.emit();
-    })().catch((error) => console.error("[relay] Looking up the running message failed", error));
+    if (live === undefined) return;
+    if (this.#run && !this.#run.ended && this.#run.first === live.first) return;
+    this.#run = live.first === undefined ? {} : { first: live.first };
   }
 
   /** Whether the transcript has the note of the run that started with entry `input`. */
   #hasNote(input: EntryId): boolean {
-    return this.view.entries.some(
+    return this.#entries.some(
       (entry) =>
         entry.kind === WORKED_ENTRY && (entry.data as unknown as WorkedEntryData).input === input,
     );
   }
 
+  /** A run ended: note how long it worked, and tell plugins. */
+  async #runEnded(conversation: Conversation, run: LiveRun) {
+    await this.#recordWorked(conversation, run);
+    await this.#deps.host.runEnded();
+  }
+
   /** Note how long a run worked, from its first message to now. */
-  async #recordWorked(conversation: Conversation, inputs: readonly SubmissionId[]) {
+  async #recordWorked(conversation: Conversation, run: LiveRun) {
     const end = Date.now();
+    const first = run.first;
+    if (first === undefined) return;
     try {
-      const records = await Promise.all(
-        inputs.map(async (id) =>
-          (await this.#deps.harness.submission(id, context))?.status(context),
-        ),
-      );
-      const first = records[0]?.entry;
-      if (first === undefined) return;
       const page = await conversation.entries(
         { minEntryId: first, maxEntryId: first },
         1,
@@ -476,12 +511,17 @@ export class AgentSession {
       );
       const start = page.items[0]?.model?.[0]?.timestamp;
       if (start === undefined) return;
+      const records = await Promise.all(
+        run.inputs.map(async (id) =>
+          (await this.#deps.harness.submission(id, context))?.status(context),
+        ),
+      );
       const answer = records.find((record) => record?.answer !== undefined)?.answer;
       await conversation.submit(
         {
           type: "write",
           // One note per run, however many panels see it end.
-          requestId: `worked:${inputs[0]}`,
+          requestId: `worked:${first}`,
           entry: {
             kind: WORKED_ENTRY,
             data: {

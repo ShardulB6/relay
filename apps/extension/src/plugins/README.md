@@ -8,7 +8,7 @@ settings.
 
 ```ts
 // src/plugins/weather/index.ts
-import { Type } from "@earendil-works/pi-ai";
+import { obj, str } from "@earendil-works/pi-schema";
 
 import { definePlugin, defineTool } from "../../core/plugin.ts";
 
@@ -20,7 +20,7 @@ export default definePlugin({
       defineTool({
         name: "weather",
         description: "The forecast for a city.",
-        parameters: Type.Object({ city: Type.String() }),
+        parameters: obj({ city: str() }),
         execute: async ({ city }) => {
           const response = await fetch(`https://wttr.in/${encodeURIComponent(city)}?format=3`);
           if (!response.ok) throw new Error(`No forecast for ${city}`);
@@ -52,9 +52,10 @@ is the agent with its code mode, model providers, settings and the chat view.
 
 ## Tools
 
-A tool is a function. `execute` gets the arguments, validated against `parameters` (a TypeBox
-schema), an abort `signal`, and `files`: the files the user attached to the conversation, by
-name (`files.get("resume.pdf")`). It returns the result, and throws to fail: the agent sees the
+A tool is a function. `execute` gets the arguments, validated against `parameters` (a schema
+built with `@earendil-works/pi-schema`; `obj()` rejects properties it does not list), an abort
+`signal`, and `files`: the files the user attached to the conversation, by name
+(`files.get("resume.pdf")`). It returns the result, and throws to fail: the agent sees the
 error's message.
 
 - A string reaches the model as text, an image block (`{ type: "image", data, mimeType }`) as an

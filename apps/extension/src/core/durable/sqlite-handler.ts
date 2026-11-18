@@ -45,6 +45,10 @@ export function createSqliteHandler(open: (path: string, fresh: boolean) => Prom
         prepared.step();
         return;
       }
+      if (request.op === "runCounted") {
+        prepared.step();
+        return db.changes();
+      }
       const rows: Record<string, unknown>[] = [];
       while (prepared.step()) {
         rows.push(prepared.get({}));
