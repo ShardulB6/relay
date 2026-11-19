@@ -184,7 +184,7 @@ function ModelPicker({ app, available }: { app: RelayApp; available: readonly Mo
         </SelectValue>
       </SelectTrigger>
       <SelectContent side="top" align="start" alignItemWithTrigger={false} className="max-h-80">
-        <ModelOptions app={app} models={available} />
+        <ModelOptions app={app} models={available} selected={current} />
       </SelectContent>
     </Select>
   );

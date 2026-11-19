@@ -290,7 +290,7 @@ function TitleModelField({ app, available }: { app: RelayApp; available: readonl
           <SelectGroup>
             <SelectItem value={FIRST_MESSAGE}>None (use the first message)</SelectItem>
           </SelectGroup>
-          <ModelOptions app={app} models={available} />
+          <ModelOptions app={app} models={available} selected={current} />
         </SelectContent>
       </Select>
     </Field>
