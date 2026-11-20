@@ -2,7 +2,7 @@ import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { memo } from "react";
 
-import { columnResizing, prepareTables } from "./tables.ts";
+import { columnResizing, HANDLE_ATTRIBUTE, prepareTables } from "./tables.ts";
 
 // Model output is untrusted: sanitize the rendered HTML and keep links from taking over the panel.
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
@@ -31,7 +31,8 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
 /** Nothing in a message loads from the network: no media, and no styles that could fetch. */
 const SANITIZE = {
   FORBID_TAGS: ["audio", "video", "source", "picture", "track", "style"],
-  FORBID_ATTR: ["style", "srcset", "poster", "background"],
+  // The attribute marking table resize handles is Relay's, added after sanitizing.
+  FORBID_ATTR: ["style", "srcset", "poster", "background", HANDLE_ATTRIBUTE],
 };
 
 // Finished messages never change, so their rendered form is cached per source string.

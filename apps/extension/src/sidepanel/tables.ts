@@ -1,12 +1,14 @@
-import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
+import type { MouseEvent, PointerEvent } from "react";
 
 /** Resizable columns for the tables in rendered markdown. */
 
 export const MIN_COLUMN_WIDTH = 40;
-/** How far an arrow key moves a column edge, in pixels. */
-const KEY_STEP = 16;
 
-const RESIZER = "column-resizer";
+/**
+ * Marks Relay's resize handles. Sanitizing strips it from the model's HTML, so the model cannot
+ * write an element that passes for a handle.
+ */
+export const HANDLE_ATTRIBUTE = "data-column-resizer";
 
 /**
  * Wrap each table in a box that scrolls sideways on its own, and put a resize handle on the right
@@ -25,11 +27,11 @@ export function prepareTables(root: DocumentFragment): void {
     if ([...header.cells].some((cell) => cell.colSpan > 1)) continue;
     for (const cell of header.cells) {
       const handle = root.ownerDocument.createElement("span");
-      handle.className = RESIZER;
-      handle.tabIndex = 0;
-      handle.setAttribute("role", "separator");
-      handle.setAttribute("aria-orientation", "vertical");
-      handle.setAttribute("aria-label", "Resize column (double-click to reset)");
+      handle.setAttribute(HANDLE_ATTRIBUTE, "");
+      // A pointer-only aid: as a focusable separator it would add a tab stop per column, and its
+      // value would be read as part of the column's name.
+      handle.setAttribute("aria-hidden", "true");
+      handle.title = "Drag to resize the column. Double-click to reset.";
       cell.append(handle);
     }
   }
@@ -45,7 +47,8 @@ const fixed = new WeakMap<HTMLTableElement, HTMLTableColElement[]>();
 
 /** The handle an event happened on, with its table and column. */
 function target(event: { target: EventTarget }) {
-  const handle = event.target instanceof Element ? event.target.closest(`.${RESIZER}`) : null;
+  const handle =
+    event.target instanceof Element ? event.target.closest(`[${HANDLE_ATTRIBUTE}]`) : null;
   const cell = handle?.parentElement;
   const table = cell?.closest("table");
   if (!(handle instanceof HTMLElement) || !(cell instanceof HTMLTableCellElement) || !table) {
@@ -84,6 +87,13 @@ function fitTable(table: HTMLTableElement, cols: HTMLTableColElement[]): void {
   table.style.width = `${cols.reduce((sum, col) => sum + widthOf(col), 0)}px`;
 }
 
+/** The column's width: as fixed, or as the browser laid it out. */
+function currentWidth(table: HTMLTableElement, column: number): number {
+  const cols = fixed.get(table);
+  if (cols) return widthOf(cols[column]!);
+  return table.rows[0]!.cells[column]!.getBoundingClientRect().width;
+}
+
 function resize(table: HTMLTableElement, column: number, width: number): void {
   const cols = columns(table);
   cols[column]!.style.width = `${width}px`;
@@ -109,8 +119,8 @@ export const columnResizing = {
     const found = target(event);
     if (!found || event.button !== 0) return;
     const { handle, table, column } = found;
-    handle.focus();
-    const start = widthOf(columns(table)[column]!);
+    // The widths are fixed on the first move, so a click alone leaves the table to reflow.
+    const start = currentWidth(table, column);
     const startX = event.clientX;
     handle.setPointerCapture(event.pointerId);
     handle.classList.add("dragging");
@@ -132,13 +142,5 @@ export const columnResizing = {
   onDoubleClick(event: MouseEvent) {
     const found = target(event);
     if (found) reset(found.table);
-  },
-  onKeyDown(event: KeyboardEvent) {
-    const found = target(event);
-    const step = { ArrowLeft: -KEY_STEP, ArrowRight: KEY_STEP }[event.key];
-    if (!found || step === undefined) return;
-    event.preventDefault();
-    const { table, column } = found;
-    resize(table, column, resizedWidth(widthOf(columns(table)[column]!), step));
   },
 };

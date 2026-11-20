@@ -191,11 +191,11 @@ body,
   border-collapse: collapse;
 }
 
-.prose :is(th, td):has(> .column-resizer) {
+.prose :is(th, td):has(> [data-column-resizer]) {
   position: relative;
 }
 
-.prose .column-resizer {
+.prose [data-column-resizer] {
   position: absolute;
   top: 0;
   right: -4px;
@@ -205,16 +205,15 @@ body,
   width: 8px;
   cursor: col-resize;
   touch-action: none;
-  outline: none;
 }
 
 /* The last edge stays inside the scrolling box, so it adds no sideways scroll. */
-.prose :last-child > .column-resizer {
+.prose :last-child > [data-column-resizer] {
   right: 0;
   width: 6px;
 }
 
-.prose .column-resizer:is(:hover, :focus-visible, .dragging) {
+.prose [data-column-resizer]:is(:hover, .dragging) {
   background: linear-gradient(var(--ring), var(--ring)) center / 2px 100% no-repeat;
 }
 
