@@ -119,7 +119,7 @@ body,
   margin-bottom: 0;
 }
 
-.prose :is(p, ul, ol, pre, table, blockquote) {
+.prose :is(p, ul, ol, pre, .table-scroll, blockquote) {
   margin: 0 0 0.625rem;
 }
 
@@ -182,10 +182,40 @@ body,
   border-radius: var(--radius-md);
 }
 
-.prose table {
-  display: block;
+/* Tables scroll sideways in their own box. Dragging a header cell's right edge resizes its column. */
+.prose .table-scroll {
   overflow-x: auto;
+}
+
+.prose table {
   border-collapse: collapse;
+}
+
+.prose :is(th, td):has(> .column-resizer) {
+  position: relative;
+}
+
+.prose .column-resizer {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  /* Above the next header cell, which its outer half overlaps. */
+  z-index: 1;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+/* The last edge stays inside the scrolling box, so it adds no sideways scroll. */
+.prose :last-child > .column-resizer {
+  right: 0;
+  width: 6px;
+}
+
+.prose .column-resizer:is(:hover, :focus-visible, .dragging) {
+  background: linear-gradient(var(--ring), var(--ring)) center / 2px 100% no-repeat;
 }
 
 .prose :is(th, td) {
