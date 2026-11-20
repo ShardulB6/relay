@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-schema";
 import type {
   ElementHandle,
+  ElementScreenshotOptions,
   Keyboard,
   KeyInput,
   Page,
@@ -243,6 +244,37 @@ export function uploadInPage(target: Element, file: UploadedFile): string | unde
   return undefined;
 }
 
+/**
+ * Chrome stops rendering a tab the user is not looking at. Puppeteer's own scrolling and
+ * actionability checks wait for a rendered frame (an IntersectionObserver callback, or
+ * requestAnimationFrame), so in a background tab they never finish. The helpers below scroll and
+ * point at elements without waiting for one.
+ */
+async function scrollIntoView(handle: ElementHandle<Element>): Promise<void> {
+  // "nearest" scrolls every scrolling box and frame the element is hidden in, and nothing when it
+  // is already in view.
+  await handle.evaluate((el) =>
+    el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" }),
+  );
+}
+
+/** Where to aim the mouse at the element, scrolled into view first. */
+async function pointAt(handle: ElementHandle<Element>): Promise<{ x: number; y: number }> {
+  await scrollIntoView(handle);
+  return handle.clickablePoint();
+}
+
+const SCREENSHOT_TIMEOUT_MS = 10_000;
+
+/** `work`, or an error with `message` once `ms` have passed without it settling. */
+function within<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
+}
+
 /** Run `action` on the targeted element, optionally waiting for the navigation it causes. */
 function act<T>(
   tabs: AttachedTabs,
@@ -346,7 +378,11 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       name: "page_click",
       description: "Click an element.",
       parameters: obj({ ...Target, navigation: Navigation }),
-      execute: (input, { signal }) => act(tabs, input, signal, (handle) => handle.click()),
+      execute: (input, { signal }) =>
+        act(tabs, input, signal, async (handle) => {
+          const { x, y } = await pointAt(handle);
+          await handle.frame.page().mouse.click(x, y);
+        }),
     }),
     scriptTool({
       name: "page_fill",
@@ -355,7 +391,22 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       execute: (input, { signal }) =>
         act(tabs, input, signal, async (handle, signal) => {
           await assertFits(handle, input.text);
-          await handle.asLocator().fill(input.text, { signal });
+          // Puppeteer fills these by clicking them its own way, which hangs in a background tab.
+          if (
+            await handle.evaluate(
+              (el) =>
+                el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio"),
+            )
+          ) {
+            throw new Error("This is a checkbox or radio button: click it with page_click.");
+          }
+          // Without the checks that wait for a rendered frame, which never comes in a background
+          // tab. Filling focuses the field and types, so it needs no scrolling.
+          await handle
+            .asLocator()
+            .setEnsureElementIsInTheViewport(false)
+            .setWaitForStableBoundingBox(false)
+            .fill(input.text, { signal });
         }),
     }),
     scriptTool({
@@ -430,7 +481,11 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       name: "page_hover",
       description: "Move the mouse over an element.",
       parameters: obj(Target),
-      execute: (input, { signal }) => act(tabs, input, signal, (handle) => handle.hover()),
+      execute: (input, { signal }) =>
+        act(tabs, input, signal, async (handle) => {
+          const { x, y } = await pointAt(handle);
+          await handle.frame.page().mouse.move(x, y);
+        }),
     }),
     scriptTool({
       name: "page_evaluate",
@@ -473,16 +528,29 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       execute: ({ ref, selector, tabId, fullPage }, { signal }): Promise<ImageContent> =>
         withPage(tabs, signal, tabId, async (target, signal) => {
           const options = { type: "jpeg", quality: 70, encoding: "base64" } as const;
+          // In a background tab, Chrome sometimes produces no frame to capture (after a mouse
+          // move, for one) until the tab is brought to the front.
+          const capture = (work: Promise<string>) =>
+            within(
+              work,
+              SCREENSHOT_TIMEOUT_MS,
+              "Chrome produced no frame to capture, probably because the tab is in the background. Bring it to the front with tools.tabs_activate({ tabId }) and retry, or read the page with page_snapshot().",
+            );
           let data: string;
           if (ref || selector) {
             const handle = await element(target, { ref, selector }, signal);
             try {
-              data = await handle.screenshot(options);
+              await scrollIntoView(handle);
+              const elementOptions: ElementScreenshotOptions & typeof options = {
+                ...options,
+                scrollIntoView: false,
+              };
+              data = await capture(handle.screenshot(elementOptions));
             } finally {
               await handle.dispose();
             }
           } else {
-            data = await target.screenshot({ ...options, fullPage });
+            data = await capture(target.screenshot({ ...options, fullPage }));
           }
           return { type: "image", data, mimeType: "image/jpeg" };
         }),

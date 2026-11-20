@@ -22,20 +22,38 @@ const RELAY_PAGE = "chrome-extension://relay/sidepanel.html";
 /** The browser tools over one tab at `url`, whose page has navigated to `pageUrl`. */
 function harness(url: string, pageUrl = url, files = noFiles) {
   const keyboard = { down: vi.fn(), press: vi.fn(), up: vi.fn() };
+  const mouse = { click: vi.fn(), move: vi.fn() };
   const fill = vi.fn();
-  // An <input>, as far as the tools can tell.
+  const locator = {
+    setEnsureElementIsInTheViewport: vi.fn(() => locator),
+    setWaitForStableBoundingBox: vi.fn(() => locator),
+    fill,
+  };
+  // The element in-page functions run on: a text <input> unless a test swaps it.
+  class Input {
+    type = "text";
+    scrollIntoView = vi.fn();
+  }
+  vi.stubGlobal("HTMLInputElement", Input);
+  const target = { element: new Input() as object };
   const handle = {
-    evaluate: vi.fn(async () => true),
-    asLocator: () => ({ fill }),
+    evaluate: vi.fn(async (fn: (el: never, ...args: never[]) => unknown, ...args: never[]) =>
+      fn(target.element as never, ...args),
+    ),
+    asLocator: () => locator,
+    clickablePoint: vi.fn(async () => ({ x: 10, y: 20 })),
+    click: vi.fn(),
+    hover: vi.fn(),
     type: vi.fn(),
     focus: vi.fn(),
     dispose: vi.fn(),
-    frame: { page: () => ({ keyboard }) },
+    frame: { page: () => ({ keyboard, mouse }) },
   };
   const page = {
     url: () => pageUrl,
     evaluate: vi.fn(async () => "evaluated"),
     goto: vi.fn(async () => null),
+    screenshot: vi.fn<() => Promise<string>>(async () => "jpeg"),
     waitForSelector: vi.fn(async (_selector: string, _options: { signal: AbortSignal }) => handle),
     keyboard,
   };
@@ -52,7 +70,7 @@ function harness(url: string, pageUrl = url, files = noFiles) {
   const tools = new Map(browserTools(tabs).map((tool) => [tool.name, tool]));
   const run = (name: string, args: unknown) =>
     tools.get(name)!.execute(args as never, { signal: new AbortController().signal, files });
-  return { run, page, handle, fill, keyboard, attach, lost };
+  return { run, page, handle, target, Input, locator, fill, keyboard, mouse, attach, lost };
 }
 
 test("scripts cannot control Relay's own pages, which can read its credentials", async () => {
@@ -152,9 +170,56 @@ test("a line break is never typed into a single-line field, where it would submi
   await web.run("page_fill", { selector: "#links", text: "https://github.com/me" });
   expect(web.fill).toHaveBeenCalledOnce();
   // A multi-line field takes line breaks.
-  web.handle.evaluate.mockResolvedValue(false);
+  web.target.element = { scrollIntoView: vi.fn() };
   await web.run("page_fill", { selector: "#bio", text: links });
   expect(web.fill).toHaveBeenLastCalledWith(links, expect.anything());
+});
+
+test("clicks, hovers and fills skip the checks that never finish in a background tab", async () => {
+  // Puppeteer's own click, hover and fill wait for a rendered frame, and Chrome renders no frames
+  // for a tab the user is not looking at.
+  const web = harness("https://example.com/");
+  const button = new web.Input();
+  web.target.element = button;
+  await web.run("page_click", { selector: "#go" });
+  expect(web.mouse.click).toHaveBeenCalledWith(10, 20);
+  // Scrolled into view first, out of any scrolling box or frame hiding it.
+  expect(button.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: "nearest" }));
+  expect(button.scrollIntoView.mock.invocationCallOrder[0]).toBeLessThan(
+    web.handle.clickablePoint.mock.invocationCallOrder[0]!,
+  );
+  await web.run("page_hover", { selector: "#go" });
+  expect(web.mouse.move).toHaveBeenCalledWith(10, 20);
+  expect(web.handle.click).not.toHaveBeenCalled();
+  expect(web.handle.hover).not.toHaveBeenCalled();
+
+  await web.run("page_fill", { selector: "#name", text: "Ada" });
+  expect(web.locator.setEnsureElementIsInTheViewport).toHaveBeenCalledWith(false);
+  expect(web.locator.setWaitForStableBoundingBox).toHaveBeenCalledWith(false);
+  expect(web.fill).toHaveBeenCalledWith("Ada", expect.anything());
+
+  // Puppeteer fills a checkbox by clicking it its own way, which would hang.
+  web.target.element = Object.assign(new web.Input(), { type: "checkbox" });
+  await expect(web.run("page_fill", { selector: "#agree", text: "true" })).rejects.toThrow(
+    "page_click",
+  );
+  expect(web.fill).toHaveBeenCalledOnce();
+});
+
+test("a screenshot Chrome cannot render fails instead of stalling the script", async () => {
+  vi.useFakeTimers();
+  try {
+    const web = harness("https://example.com/");
+    // What a background tab does when Chrome produces no frame for it.
+    web.page.screenshot.mockReturnValue(new Promise(() => {}));
+    const shot = expect(web.run("page_screenshot", { tabId: 1 })).rejects.toThrow(
+      "tools.tabs_activate",
+    );
+    await vi.advanceTimersByTimeAsync(10_000);
+    await shot;
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("page_press holds the modifiers of a key combination", async () => {
