@@ -6,17 +6,20 @@ import type {
   UserMessage,
 } from "@earendil-works/pi-ai";
 import type { EntryRecord, NestedToolSlot, ToolSlot } from "@earendil-works/pi-durable";
+import { useAtomValue } from "jotai";
 import {
   CheckIcon,
   ChevronRightIcon,
   CircleSlashIcon,
   CircleXIcon,
   FileTextIcon,
+  GitBranchIcon,
   MessageCircleQuestionIcon,
   RotateCwIcon,
 } from "lucide-react";
 import { Component, useEffect, useState, type ReactNode } from "react";
 
+import { IconButton } from "@/components/icon-button";
 import { ToolOutput } from "@/components/tool-output";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -36,10 +39,13 @@ import { Spinner } from "@/components/ui/spinner";
 
 import type { RelayApp } from "../core/app.ts";
 import { errorMessage } from "../core/errors.ts";
+import { historyAtom } from "../core/history.ts";
 import { ASK_USER_TOOL, type Question } from "../core/questions.ts";
 import {
+  BRANCH_ENTRY,
   USER_ENTRY,
   WORKED_ENTRY,
+  type BranchEntryData,
   type UserEntryData,
   type WorkedEntryData,
 } from "../core/session.ts";
@@ -336,6 +342,57 @@ function Notice({ icon, children }: { icon?: ReactNode; children: ReactNode }) {
   );
 }
 
+/** Heads what was written in a branch, with a way back to the conversation it came from. */
+function BranchNotice({ app, data }: { app: RelayApp; data: BranchEntryData }) {
+  const title = useAtomValue(historyAtom).find((entry) => entry.id === data.from)?.title;
+  const open = async () => {
+    try {
+      await app.session.open(data.from);
+    } catch (error) {
+      app.ui.notify(errorMessage(error), "error");
+    }
+  };
+  return (
+    <Marker variant="separator">
+      <MarkerIcon>
+        <GitBranchIcon />
+      </MarkerIcon>
+      <MarkerContent>
+        Branched from{" "}
+        <button
+          type="button"
+          className="cursor-pointer underline underline-offset-2 hover:text-foreground"
+          onClick={() => void open()}
+        >
+          {title ?? "another conversation"}
+        </button>
+      </MarkerContent>
+    </Marker>
+  );
+}
+
+/** What the user can do with a run's answer, shown under it. */
+function AnswerActions({ app, entry }: { app: RelayApp; entry: EntryRecord }) {
+  const [branching, setBranching] = useState(false);
+  const branch = async () => {
+    if (branching) return;
+    setBranching(true);
+    try {
+      await app.session.branch(entry.id);
+    } catch (error) {
+      app.ui.notify(`Branching off failed: ${errorMessage(error)}`, "error");
+      setBranching(false);
+    }
+  };
+  return (
+    <div className="-mt-2 flex">
+      <IconButton label="Branch off in a new conversation" onClick={() => void branch()}>
+        {branching ? <Spinner /> : <GitBranchIcon />}
+      </IconButton>
+    </div>
+  );
+}
+
 /** Loads the messages before the ones shown. */
 function LoadEarlier({ app }: { app: RelayApp }) {
   const [loading, setLoading] = useState(false);
@@ -454,6 +511,9 @@ export function Transcript({ app }: { app: RelayApp }) {
   const view = (entry: EntryRecord, part: AssistantPart = "all"): ReactNode => {
     const message = entry.model?.[0];
     if (entry.kind === "pi.compaction") return <Notice>Earlier messages were summarized</Notice>;
+    if (entry.kind === BRANCH_ENTRY) {
+      return <BranchNotice app={app} data={entry.data as unknown as BranchEntryData} />;
+    }
     if (message?.role === "user" && entry.kind !== "pi.reset") return userView(entry, message);
     if (message?.role === "assistant") {
       return (
@@ -568,7 +628,20 @@ export function Transcript({ app }: { app: RelayApp }) {
       if (message?.role === "assistant" && !hasText(message)) continue;
       const shown = view(candidate, "text");
       if (shown === undefined) continue;
-      rows.push({ key: String(candidate.id), anchor: message?.role === "user", node: shown });
+      rows.push({
+        key: String(candidate.id),
+        anchor: message?.role === "user",
+        // A finished run's answer can be branched off from.
+        node:
+          candidate.id === run?.data.answer ? (
+            <div className="flex flex-col">
+              {shown}
+              <AnswerActions app={app} entry={candidate} />
+            </div>
+          ) : (
+            shown
+          ),
+      });
     }
     i += span.length;
   }

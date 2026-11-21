@@ -26,6 +26,7 @@ import { definePlugin, defineTool, type RelayAPI, type RelayPlugin } from "./plu
 import { Questions, type Question } from "./questions.ts";
 import {
   AgentSession,
+  BRANCH_ENTRY,
   coreExtension,
   documentBudget,
   DOCUMENTS_TOO_LONG,
@@ -430,6 +431,90 @@ describe("AgentSession", () => {
     expect(files[0]?.name).toBe("cv.pdf");
     expect(files[0]?.type).toBe("application/pdf");
     expect(await files[0]?.text()).toBe("%PDF");
+  });
+
+  describe("branch", () => {
+    /** Two exchanges, each with its note written. */
+    async function twoExchanges() {
+      const env = await setup();
+      env.respond([fauxText("Lisbon")], [fauxText("Porto")], [fauxText("Coimbra")]);
+      await env.send("Plan a trip");
+      await env.send("Somewhere else?");
+      await vi.waitFor(() =>
+        expect(env.session.entries.filter((entry) => entry.kind === WORKED_ENTRY)).toHaveLength(2),
+      );
+      const answer = env.session.entries.find((entry) => entry.model?.[0]?.role === "assistant")!;
+      return { ...env, answer };
+    }
+
+    const texts = (session: AgentSession) =>
+      session.entries.flatMap((entry) => {
+        const message = entry.model?.[0];
+        if (entry.kind === USER_ENTRY) return [(entry.data as { text: string }).text];
+        if (message?.role === "assistant") {
+          return message.content.flatMap((block) => (block.type === "text" ? [block.text] : []));
+        }
+        return [];
+      });
+
+    test("continues a conversation from an answer in a new one", async () => {
+      const { session, store, requests, answer, send } = await twoExchanges();
+      const parent = session.conversationId;
+
+      await session.branch(answer.id);
+
+      expect(session.conversationId).not.toBe(parent);
+      expect(texts(session)).toEqual(["Plan a trip", "Lisbon"]);
+      // The run's note comes along, so the transcript folds it as before, then the branch's head.
+      const note = session.entries.find((entry) => entry.kind === WORKED_ENTRY);
+      expect(note?.data).toMatchObject({ answer: answer.id });
+      expect(session.entries.at(-1)?.kind).toBe(BRANCH_ENTRY);
+      expect(session.entries.at(-1)?.data).toEqual({ from: parent });
+      expect(store.get(historyAtom).map((entry) => entry.title)).toEqual([
+        "Branch · Plan a trip",
+        "Plan a trip",
+      ]);
+
+      // The model sees only what the branch has.
+      await send("Somewhere cheaper?");
+      const sent = JSON.stringify(requests.at(-1)!.messages);
+      expect(sent).toContain("Lisbon");
+      expect(sent).not.toContain("Porto");
+      expect(texts(session)).toEqual(["Plan a trip", "Lisbon", "Somewhere cheaper?", "Coimbra"]);
+
+      // The conversation it came from is unchanged.
+      await session.open(parent);
+      expect(texts(session)).toEqual(["Plan a trip", "Lisbon", "Somewhere else?", "Porto"]);
+    });
+
+    test("keeps the conversation's attached files", async () => {
+      const files: (File | undefined)[] = [];
+      const plugin = withPlugin((relay) =>
+        relay.registerTool(
+          defineTool({
+            name: "read_file",
+            description: "Reads an attached file.",
+            parameters: obj({}),
+            execute: async (_args, { files: attached }) => {
+              files.push(await attached.get("cv.pdf"));
+            },
+          }),
+        ),
+      );
+      const { session, respond, send } = await setup([plugin]);
+      respond(
+        [fauxText("Got it")],
+        [fauxToolCall("read_file", {}), { stopReason: "toolUse" }],
+        [fauxText("read")],
+      );
+      await send("Keep my CV", [], [{ name: "cv.pdf", pages: 1, text: "CV", file: pdf("cv.pdf") }]);
+      const answer = session.entries.find((entry) => entry.model?.[0]?.role === "assistant")!;
+
+      await session.branch(answer.id);
+      await send("Upload it");
+
+      expect(await files[0]?.text()).toBe("%PDF");
+    });
   });
 
   test("refuses documents that together are too long for the model", async () => {

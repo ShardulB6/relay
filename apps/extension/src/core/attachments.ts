@@ -46,6 +46,14 @@ export class Attachments {
     });
   }
 
+  /** Give conversation `to` the files of conversation `from`, as a branch of it. */
+  copy(from: ConversationId, to: ConversationId): Promise<void> {
+    return this.#change(async () => {
+      const stored = await this.#files(from);
+      if (Object.keys(stored).length > 0) await this.#store.set(String(to), stored);
+    });
+  }
+
   async names(conversationId: ConversationId): Promise<string[]> {
     return Object.keys(await this.#files(conversationId));
   }
