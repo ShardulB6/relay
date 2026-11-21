@@ -200,7 +200,7 @@ importers:
         specifier: 1.6.0
         version: 1.6.0(esbuild@0.28.2)(react@19.3.0)(ws@8.21.3)
       '@earendil-works/pi-ai':
-        specifier: ^1.6.0
+        specifier: 1.6.0
         version: 1.6.0(@aws-sdk/credential-provider-node@3.972.84)(@modelcontextprotocol/sdk@1.31.0(zod@3.25.76))(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@7.30.0)(ws@8.21.3)(zod@3.25.76)
       '@earendil-works/pi-codemode':
         specifier: 1.6.0
