@@ -57,7 +57,7 @@ export function coreExtension(questions: Questions): Extension {
 
 /** Picked over a provider's first model when no usable model is selected. */
 const PREFERRED_MODELS: Record<string, string> = {
-  openai: "gpt-6.1-sol",
+  openai: "gpt-6.2-sol",
 };
 
 export const IMAGES_UNSUPPORTED =
