@@ -14,6 +14,7 @@ import {
   type Conversation,
   type ConversationId,
   type ConversationWatch,
+  type Cursor,
   type EntryId,
   type EntryRecord,
   type Extension,
@@ -111,6 +112,24 @@ export interface WorkedEntryData {
   answer?: EntryId;
 }
 
+/** The entry kind heading a branch: what follows was written in it, not in the conversation it came from. */
+export const BRANCH_ENTRY = "relay.branch";
+
+export interface BranchEntryData {
+  /** The conversation the branch was taken from. */
+  from: ConversationId;
+}
+
+const BRANCH_PREFIX = "Branch · ";
+
+/** The title of a branch of the conversation titled `title`; a branch of a branch keeps it. */
+function branchTitle(title: string): string {
+  return title.startsWith(BRANCH_PREFIX) ? title : `${BRANCH_PREFIX}${title}`;
+}
+
+/** How many entries to read at a time when scanning a whole history. */
+const SCAN_PAGE = 200;
+
 /**
  * A document attached to a message, read to text before it is sent. The file itself is kept
  * with the conversation, for tools to upload.
@@ -174,6 +193,22 @@ export function userContent(
   const prefixed = parts.join("\n\n");
   if (images.length === 0) return prefixed;
   return [{ type: "text", text: prefixed }, ...images];
+}
+
+/** The names of the documents attached to the messages in `conversation`'s history. */
+async function attachedNames(conversation: Conversation): Promise<string[]> {
+  const names: string[] = [];
+  let cursor: Cursor | undefined;
+  do {
+    const page = await conversation.entries({}, SCAN_PAGE, cursor, context);
+    for (const entry of page.items) {
+      if (entry.kind !== USER_ENTRY) continue;
+      const data = entry.data as unknown as UserEntryData;
+      names.push(...data.documents.map((document) => document.name));
+    }
+    cursor = page.next;
+  } while (cursor);
+  return names;
 }
 
 export interface SessionDependencies {
@@ -375,6 +410,56 @@ export class AgentSession {
     const conversation = await this.#deps.harness.conversation(id, context);
     if (!conversation) throw new Error("That conversation no longer exists");
     await this.#open().abort(context);
+    this.error = undefined;
+    await this.#show(conversation);
+  }
+
+  /**
+   * Continue the conversation in a new one that has its messages up to entry `at`, and show it.
+   * The branch keeps the files attached to those messages, and is listed in the history at once.
+   */
+  async branch(at: EntryId): Promise<void> {
+    const { attachments, store } = this.#deps;
+    const parent = this.#open();
+    // The notes of runs the branch has, written after `at`, so its transcript folds them the same.
+    const notes = this.#entries.flatMap((entry) => {
+      if (entry.kind !== WORKED_ENTRY || entry.id <= at) return [];
+      const data = entry.data as unknown as WorkedEntryData;
+      if (data.input > at || (data.answer !== undefined && data.answer > at)) return [];
+      return [data];
+    });
+    const conversation = await parent.fork(
+      at,
+      {
+        ownership: { kind: "ownerless" },
+        init: async (tx, id) => {
+          for (const data of notes) {
+            await tx.appendEntry(id, { kind: WORKED_ENTRY, data: { ...data } });
+          }
+          await tx.appendEntry(id, {
+            kind: BRANCH_ENTRY,
+            data: { from: parent.id } satisfies BranchEntryData,
+          });
+        },
+      },
+      context,
+    );
+    // The branch exists from here on: list and show it even if its files fail to copy.
+    const title = store.get(historyAtom).find((entry) => entry.id === parent.id)?.title;
+    await store.set(historyAtom, (entries) => [
+      {
+        id: conversation.id,
+        title: branchTitle(title ?? fallbackTitle("")),
+        updatedAt: Date.now(),
+      },
+      ...entries,
+    ]);
+    try {
+      await attachments.copy(parent.id, conversation.id, await attachedNames(conversation));
+    } catch (error) {
+      console.error("[relay] Copying attached files to the branch failed", error);
+    }
+    await parent.abort(context);
     this.error = undefined;
     await this.#show(conversation);
   }

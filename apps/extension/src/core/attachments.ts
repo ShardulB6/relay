@@ -46,6 +46,18 @@ export class Attachments {
     });
   }
 
+  /** Give conversation `to` the files of conversation `from` named `names`, as a branch of it. */
+  copy(from: ConversationId, to: ConversationId, names: readonly string[]): Promise<void> {
+    if (names.length === 0) return Promise.resolve();
+    return this.#change(async () => {
+      const stored = await this.#files(from);
+      const copied = Object.fromEntries(
+        names.flatMap((name) => (stored[name] ? [[name, stored[name]] as const] : [])),
+      );
+      if (Object.keys(copied).length > 0) await this.#store.set(String(to), copied);
+    });
+  }
+
   async names(conversationId: ConversationId): Promise<string[]> {
     return Object.keys(await this.#files(conversationId));
   }
