@@ -466,8 +466,10 @@ describe("AgentSession", () => {
       expect(session.conversationId).not.toBe(parent);
       expect(texts(session)).toEqual(["Plan a trip", "Lisbon"]);
       // The run's note comes along, so the transcript folds it as before, then the branch's head.
-      const note = session.entries.find((entry) => entry.kind === WORKED_ENTRY);
-      expect(note?.data).toMatchObject({ answer: answer.id });
+      const notes = session.entries.filter((entry) => entry.kind === WORKED_ENTRY);
+      expect(notes.map((note) => note.data)).toEqual([
+        expect.objectContaining({ answer: answer.id }),
+      ]);
       expect(session.entries.at(-1)?.kind).toBe(BRANCH_ENTRY);
       expect(session.entries.at(-1)?.data).toEqual({ from: parent });
       expect(store.get(historyAtom).map((entry) => entry.title)).toEqual([
@@ -487,7 +489,14 @@ describe("AgentSession", () => {
       expect(texts(session)).toEqual(["Plan a trip", "Lisbon", "Somewhere else?", "Porto"]);
     });
 
-    test("keeps the conversation's attached files", async () => {
+    test("a branch of a branch is titled once", async () => {
+      const { session, store, answer } = await twoExchanges();
+      await session.branch(answer.id);
+      await session.branch(answer.id);
+      expect(store.get(historyAtom)[0]?.title).toBe("Branch · Plan a trip");
+    });
+
+    test("keeps the files attached up to the answer, and not those attached after", async () => {
       const files: (File | undefined)[] = [];
       const plugin = withPlugin((relay) =>
         relay.registerTool(
@@ -504,13 +513,20 @@ describe("AgentSession", () => {
       const { session, respond, send } = await setup([plugin]);
       respond(
         [fauxText("Got it")],
+        [fauxText("Got that too")],
         [fauxToolCall("read_file", {}), { stopReason: "toolUse" }],
         [fauxText("read")],
       );
       await send("Keep my CV", [], [{ name: "cv.pdf", pages: 1, text: "CV", file: pdf("cv.pdf") }]);
       const answer = session.entries.find((entry) => entry.model?.[0]?.role === "assistant")!;
+      await send(
+        "And this",
+        [],
+        [{ name: "later.pdf", pages: 1, text: "L", file: pdf("later.pdf") }],
+      );
 
       await session.branch(answer.id);
+      expect(await attachments.names(session.conversationId)).toEqual(["cv.pdf"]);
       await send("Upload it");
 
       expect(await files[0]?.text()).toBe("%PDF");

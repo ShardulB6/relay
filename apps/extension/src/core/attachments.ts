@@ -46,11 +46,15 @@ export class Attachments {
     });
   }
 
-  /** Give conversation `to` the files of conversation `from`, as a branch of it. */
-  copy(from: ConversationId, to: ConversationId): Promise<void> {
+  /** Give conversation `to` the files of conversation `from` named `names`, as a branch of it. */
+  copy(from: ConversationId, to: ConversationId, names: readonly string[]): Promise<void> {
+    if (names.length === 0) return Promise.resolve();
     return this.#change(async () => {
       const stored = await this.#files(from);
-      if (Object.keys(stored).length > 0) await this.#store.set(String(to), stored);
+      const copied = Object.fromEntries(
+        names.flatMap((name) => (stored[name] ? [[name, stored[name]] as const] : [])),
+      );
+      if (Object.keys(copied).length > 0) await this.#store.set(String(to), copied);
     });
   }
 

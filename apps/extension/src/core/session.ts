@@ -14,6 +14,7 @@ import {
   type Conversation,
   type ConversationId,
   type ConversationWatch,
+  type Cursor,
   type EntryId,
   type EntryRecord,
   type Extension,
@@ -119,10 +120,15 @@ export interface BranchEntryData {
   from: ConversationId;
 }
 
-/** The title of a branch of the conversation titled `title`. */
+const BRANCH_PREFIX = "Branch · ";
+
+/** The title of a branch of the conversation titled `title`; a branch of a branch keeps it. */
 function branchTitle(title: string): string {
-  return `Branch · ${title}`;
+  return title.startsWith(BRANCH_PREFIX) ? title : `${BRANCH_PREFIX}${title}`;
 }
+
+/** How many entries to read at a time when scanning a whole history. */
+const SCAN_PAGE = 200;
 
 /**
  * A document attached to a message, read to text before it is sent. The file itself is kept
@@ -187,6 +193,22 @@ export function userContent(
   const prefixed = parts.join("\n\n");
   if (images.length === 0) return prefixed;
   return [{ type: "text", text: prefixed }, ...images];
+}
+
+/** The names of the documents attached to the messages in `conversation`'s history. */
+async function attachedNames(conversation: Conversation): Promise<string[]> {
+  const names: string[] = [];
+  let cursor: Cursor | undefined;
+  do {
+    const page = await conversation.entries({}, SCAN_PAGE, cursor, context);
+    for (const entry of page.items) {
+      if (entry.kind !== USER_ENTRY) continue;
+      const data = entry.data as unknown as UserEntryData;
+      names.push(...data.documents.map((document) => document.name));
+    }
+    cursor = page.next;
+  } while (cursor);
+  return names;
 }
 
 export interface SessionDependencies {
@@ -394,7 +416,7 @@ export class AgentSession {
 
   /**
    * Continue the conversation in a new one that has its messages up to entry `at`, and show it.
-   * The branch keeps the conversation's attached files, and is listed in the history at once.
+   * The branch keeps the files attached to those messages, and is listed in the history at once.
    */
   async branch(at: EntryId): Promise<void> {
     const { attachments, store } = this.#deps;
@@ -422,7 +444,7 @@ export class AgentSession {
       },
       context,
     );
-    await attachments.copy(parent.id, conversation.id);
+    // The branch exists from here on: list and show it even if its files fail to copy.
     const title = store.get(historyAtom).find((entry) => entry.id === parent.id)?.title;
     await store.set(historyAtom, (entries) => [
       {
@@ -432,6 +454,11 @@ export class AgentSession {
       },
       ...entries,
     ]);
+    try {
+      await attachments.copy(parent.id, conversation.id, await attachedNames(conversation));
+    } catch (error) {
+      console.error("[relay] Copying attached files to the branch failed", error);
+    }
     await parent.abort(context);
     this.error = undefined;
     await this.#show(conversation);

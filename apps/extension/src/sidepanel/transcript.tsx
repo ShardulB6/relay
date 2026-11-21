@@ -631,9 +631,9 @@ export function Transcript({ app }: { app: RelayApp }) {
       rows.push({
         key: String(candidate.id),
         anchor: message?.role === "user",
-        // A finished run's answer can be branched off from.
+        // A finished run's answer can be branched off from; not while a run would be stopped.
         node:
-          candidate.id === run?.data.answer ? (
+          candidate.id === run?.data.answer && !session.isRunning ? (
             <div className="flex flex-col">
               {shown}
               <AnswerActions app={app} entry={candidate} />
