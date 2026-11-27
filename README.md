@@ -135,3 +135,7 @@ keyboard:
 - API keys and tokens are stored unencrypted in extension storage.
 - Saved userscripts run on every matching page load until disabled, with the same access to the
   page as the page's own scripts.
+
+## License
+
+[MIT](LICENSE)
