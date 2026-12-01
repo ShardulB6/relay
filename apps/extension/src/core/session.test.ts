@@ -54,6 +54,7 @@ async function setup(plugins: RelayPlugin[] = [], storage = new MemoryStorage())
   const requests: Context[] = [];
   const host = new PluginHost({
     attachments,
+    questions,
     registry,
     reserved: [lateExtension],
     notify: (message) => void notices.push(message),
@@ -106,7 +107,9 @@ const attachments = new Attachments(chromeStore("attachments"));
 /** Stands in for code mode: installed after the plugins, so the host must reserve its names. */
 const lateExtension = defineExtension({
   name: "late",
-  tools: [toPiTool({ ...echoTool, name: "late_tool" }, attachments)],
+  tools: [
+    toPiTool({ ...echoTool, name: "late_tool" }, { attachments, questions: new Questions() }),
+  ],
 });
 
 function withPlugin(setup: (relay: RelayAPI) => void): RelayPlugin {

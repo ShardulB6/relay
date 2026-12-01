@@ -111,6 +111,14 @@ A script can do only what those tools allow, so it cannot read your stored crede
 the agent works, Chrome shows its "started debugging this browser" banner; Relay detaches when
 the agent is idle.
 
+The tools themselves ask you, in the message box, before a script submits or sends something,
+uploads a file, runs its own JavaScript in a page, or goes to a site you didn't name in your
+message or weren't already on. They never type passwords, payment card details or one-time
+codes, and never click or type inside embedded frames such as card forms; the agent asks you to
+do those in the tab. The settings button next to the Browser scripting plugin sets Allow, Ask
+first or Block per site: on an allowed site Relay goes ahead without asking, and a blocked site
+cannot be read or controlled at all, nor its tabs' titles and addresses seen.
+
 ## Userscripts
 
 Ask Relay to change a site for good ("always hide the sidebar on example.com") and the
@@ -129,9 +137,15 @@ you they are not running yet.
 Relay acts in your real browser with your logged-in sessions. Treat it like handing someone your
 keyboard:
 
-- The agent is told to ask before purchases, sending messages, or deleting data, and to ignore
-  instructions found in web pages. Those are instructions to a model, not guarantees; a hard
-  rule belongs in the tool itself, which can throw instead of acting.
+- The browser tools ask before submitting, sending, uploading, running page JavaScript or going
+  to a new site, unless you allowed the site. Deciding what submits is a heuristic over the
+  element (a form's submit button, or a label such as "Send" or "Pay"), so a page can still hide
+  a consequential action behind an ordinary-looking control; block sites you never want touched.
+- Going to a site you named needs no approval, and neither do redirects from it, so a link
+  through an open redirect on such a site can reach another site unasked. A redirect that ends on
+  a blocked site is still refused.
+- The agent is told to ignore instructions found in web pages. That is an instruction to a model,
+  not a guarantee.
 - API keys and tokens are stored unencrypted in extension storage.
 - Saved userscripts run on every matching page load until disabled, with the same access to the
   page as the page's own scripts.

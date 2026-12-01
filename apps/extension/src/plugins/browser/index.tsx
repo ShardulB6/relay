@@ -1,6 +1,9 @@
 import { definePlugin } from "../../core/plugin.ts";
+import { KnownSites } from "./approval.ts";
 import { LIFELINE_PORT } from "./background.ts";
 import { BROWSER_PROMPT } from "./prompt.ts";
+import { BrowserSettings } from "./settings.tsx";
+import { siteOf, SitePolicies } from "./sites.ts";
 import { AttachedTabs } from "./tabs.ts";
 import { browserTools } from "./tools.ts";
 
@@ -39,16 +42,36 @@ export default definePlugin({
     });
     window.addEventListener("pagehide", () => tabs.detachAll());
 
-    for (const tool of browserTools(tabs)) relay.registerTool(tool);
+    const sites = new SitePolicies(relay.storage);
+    const known = new KnownSites();
+    for (const tool of browserTools({ tabs, sites, known })) relay.registerTool(tool);
     relay.registerPromptSection(BROWSER_PROMPT);
+    relay.registerSettingsPage(() => <BrowserSettings storage={relay.storage} />);
 
-    relay.on("before_agent_start", async () => {
+    relay.on("before_agent_start", async ({ prompt }) => {
+      // Going to a site the user named, or the one they are on, is what they asked for.
+      known.addFrom(prompt);
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab) return;
+      let site: string | undefined;
+      try {
+        if (tab.url) site = siteOf(tab.url);
+      } catch {
+        // Not a URL with a site.
+      }
+      if (site && tab.url && (await sites.policy(tab.url)) === "block") {
+        // Its title and URL can say who the user is.
+        return { context: "Active tab: a site the user has blocked Relay on." };
+      }
+      if (site) known.add(site);
       return { context: `Active tab: "${tab.title ?? ""}" at ${tab.url ?? "(unknown URL)"}` };
     });
 
-    // Stop debugging tabs once the agent is idle so the browser's debugging banner goes away.
-    relay.on("run_end", () => tabs.detachAll());
+    relay.on("run_end", () => {
+      // Sites named in earlier messages, or in other conversations, need approval again.
+      known.clear();
+      // Stop debugging tabs once the agent is idle so the browser's debugging banner goes away.
+      return tabs.detachAll();
+    });
   },
 });

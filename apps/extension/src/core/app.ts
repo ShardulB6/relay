@@ -96,6 +96,7 @@ export async function createApp(plugins: RelayPlugin[]): Promise<RelayApp> {
 
   const host = new PluginHost({
     attachments,
+    questions,
     registry,
     reserved: [codemode],
     notify: (message) => ui.notify(message, "error"),
