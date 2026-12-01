@@ -1,6 +1,9 @@
 import { definePlugin } from "../../core/plugin.ts";
+import { KnownSites } from "./approval.ts";
 import { LIFELINE_PORT } from "./background.ts";
 import { BROWSER_PROMPT } from "./prompt.ts";
+import { BrowserSettings } from "./settings.tsx";
+import { siteOf, SitePolicies } from "./sites.ts";
 import { AttachedTabs } from "./tabs.ts";
 import { browserTools } from "./tools.ts";
 
@@ -39,12 +42,22 @@ export default definePlugin({
     });
     window.addEventListener("pagehide", () => tabs.detachAll());
 
-    for (const tool of browserTools(tabs)) relay.registerTool(tool);
+    const sites = new SitePolicies(relay.storage);
+    const known = new KnownSites();
+    for (const tool of browserTools({ tabs, sites, known })) relay.registerTool(tool);
     relay.registerPromptSection(BROWSER_PROMPT);
+    relay.registerSettingsPage(() => <BrowserSettings storage={relay.storage} />);
 
-    relay.on("before_agent_start", async () => {
+    relay.on("before_agent_start", async ({ prompt }) => {
+      // Going to a site the user named, or the one they are on, is what they asked for.
+      known.addFrom(prompt);
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab) return;
+      try {
+        if (tab.url) known.add(siteOf(tab.url));
+      } catch {
+        // Not a URL with a site.
+      }
       return { context: `Active tab: "${tab.title ?? ""}" at ${tab.url ?? "(unknown URL)"}` };
     });
 

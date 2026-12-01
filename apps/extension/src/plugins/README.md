@@ -54,9 +54,14 @@ is the agent with its code mode, model providers, settings and the chat view.
 
 A tool is a function. `execute` gets the arguments, validated against `parameters` (a schema
 built with `@earendil-works/pi-schema`; `obj()` rejects properties it does not list), an abort
-`signal`, and `files`: the files the user attached to the conversation, by name
-(`files.get("resume.pdf")`). It returns the result, and throws to fail: the agent sees the
-error's message.
+`signal`, `files`: the files the user attached to the conversation, by name
+(`files.get("resume.pdf")`), and `ask`, which asks the user a question in the message box, for a
+decision the tool must not make alone. It returns the result, and throws to fail: the agent sees
+the error's message.
+
+- `ask({ header, question, options })` shows the question with the same controls as the agent's
+  own questions and resolves to the labels the user picked, or to what they typed instead; it is
+  empty when they dismissed the question. The browser plugin uses it to approve risky actions.
 
 - A string reaches the model as text, an image block (`{ type: "image", data, mimeType }`) as an
   image, and any other value as JSON.

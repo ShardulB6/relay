@@ -20,9 +20,28 @@ import type {
 } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 
 import { errorMessage } from "../../core/errors.ts";
-import { defineTool, type Tool } from "../../core/plugin.ts";
+import { defineTool, type Tool, type ToolOptions } from "../../core/plugin.ts";
+import {
+  approve,
+  approveNavigation,
+  assertNotBlocked,
+  describeInPage,
+  secretError,
+  type ElementInfo,
+  type KnownSites,
+} from "./approval.ts";
+import { siteOf, type SitePolicies } from "./sites.ts";
 import { resolveRefInPage, snapshotInPage } from "./snapshot.ts";
 import { tabInfo, TabSchema, type AttachedTabs } from "./tabs.ts";
+
+/** What the browser tools work with. */
+export interface Browser {
+  tabs: AttachedTabs;
+  /** The user's policy for each site. */
+  sites: SitePolicies;
+  /** Sites the user named, which scripts may go to without asking. */
+  known: KnownSites;
+}
 
 /** A browser tool: only scripts call it, so one script can chain many browser actions. */
 function scriptTool<P extends Schema>(tool: Omit<Tool<P>, "callers">): Tool<P> {
@@ -91,7 +110,7 @@ async function attach(tabs: AttachedTabs, tabId: number, signal: AbortSignal): P
  * an action that fails after that reports why the tab was lost.
  */
 async function withPage<T>(
-  tabs: AttachedTabs,
+  { tabs, sites }: Browser,
   signal: AbortSignal,
   tabId: number | undefined,
   action: (target: Page, signal: AbortSignal) => Promise<T>,
@@ -99,9 +118,14 @@ async function withPage<T>(
   const id = tabId ?? (await activeTabId());
   // Checked before attaching, and again after: the tab may have navigated since it was attached.
   const tab = await chrome.tabs.get(id);
-  for (const url of [tab.url, tab.pendingUrl]) if (url) assertControllable(url);
+  for (const url of [tab.url, tab.pendingUrl]) {
+    if (!url) continue;
+    assertControllable(url);
+    await assertNotBlocked(sites, url);
+  }
   const target = await attach(tabs, id, signal);
   assertControllable(target.url());
+  await assertNotBlocked(sites, target.url());
   const lost = tabs.lost(id);
   try {
     return await action(target, AbortSignal.any([signal, lost]));
@@ -275,16 +299,22 @@ function within<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
   return Promise.race([work, expired]).finally(() => clearTimeout(timer));
 }
 
-/** Run `action` on the targeted element, optionally waiting for the navigation it causes. */
+/**
+ * Run `action` on the targeted element, optionally waiting for the navigation it causes. `check`
+ * runs first, without that wait, for approvals: the navigation must not time out while the user
+ * decides.
+ */
 function act<T>(
-  tabs: AttachedTabs,
+  browser: Browser,
   input: { ref?: string; selector?: string; tabId?: number; navigation?: boolean },
   signal: AbortSignal,
   action: (handle: ElementHandle<Element>, signal: AbortSignal) => Promise<T>,
+  check?: (handle: ElementHandle<Element>, target: Page) => Promise<void>,
 ): Promise<T> {
-  return withPage(tabs, signal, input.tabId, async (target, signal) => {
+  return withPage(browser, signal, input.tabId, async (target, signal) => {
     const handle = await element(target, input, signal);
     try {
+      await check?.(handle, target);
       if (!input.navigation) return await action(handle, signal);
       const [, result] = await Promise.all([
         target.waitForNavigation({ signal }),
@@ -297,8 +327,66 @@ function act<T>(
   });
 }
 
+/** What the targeted element is, as far as approvals go. */
+function describe(handle: ElementHandle<Element>): Promise<ElementInfo> {
+  return handle.evaluate(describeInPage);
+}
+
+/**
+ * Have the user approve `action` on the element, unless the site's policy decides. The page may
+ * change while they decide, so the element must still be there, on the same page, afterwards.
+ */
+async function approveOn(
+  { sites }: Browser,
+  ask: ToolOptions["ask"],
+  target: Page,
+  handle: ElementHandle<Element>,
+  header: string,
+  action: string,
+): Promise<void> {
+  const url = target.url();
+  const asked = await approve(sites, ask, { url, header, action: `${action} on ${siteOf(url)}` });
+  if (asked && (target.url() !== url || !(await handle.evaluate((el) => el.isConnected)))) {
+    throw new Error(
+      "The page changed while the user was deciding, so nothing was done. Take a new snapshot and try again.",
+    );
+  }
+}
+
+/** Typing into a field: never a secret, and approved when its line breaks may send it. */
+async function approveTyping(
+  browser: Browser,
+  ask: ToolOptions["ask"],
+  target: Page,
+  handle: ElementHandle<Element>,
+  text: string,
+): Promise<void> {
+  const info = await describe(handle);
+  if (info.secret) throw secretError(info.secret);
+  // Enter in a chat box sends the message, and a line break is typed as Enter.
+  if (/[\r\n]/.test(text) && info.multiline && !info.search) {
+    await approveOn(
+      browser,
+      ask,
+      target,
+      handle,
+      "Send",
+      `type text with line breaks into “${info.label}”, where Enter may send it,`,
+    );
+  }
+}
+
+/** Whether `combo` presses Enter (not Shift+Enter, which adds a line), or Space. */
+function pressesKey(combo: string, key: "Enter" | "Space"): boolean {
+  const parts = combo.split("+");
+  const last = parts.at(-1);
+  if (key === "Space") return combo === " " || last === "Space";
+  return (last === "Enter" || last === "NumpadEnter") && !parts.includes("Shift");
+}
+
 /** The tools scripts use to inspect and control the user's tabs. */
-export function browserTools(tabs: AttachedTabs): Tool[] {
+export function browserTools(browser: Browser): Tool[] {
+  const { tabs, sites, known } = browser;
   return [
     scriptTool({
       name: "tabs_list",
@@ -322,8 +410,10 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       description: "Open a new tab and wait for it to load. Pass its id as tabId to page tools.",
       parameters: obj({ url: str(), active: opt(bool()) }),
       returns: TabSchema,
-      execute: async ({ url, active = true }, { signal }) => {
+      execute: async ({ url, active = true }, { signal, ask }) => {
         assertControllable(url);
+        const [current] = await chrome.tabs.query({ active: true, currentWindow: true });
+        await approveNavigation(sites, known, ask, current?.url, url);
         // A blank tab Chrome opens has an opaque origin, unlike one a Relay page opens, so this
         // one is attached without the check that refuses about:blank.
         const tab = await chrome.tabs.create({ url: "about:blank", active });
@@ -359,16 +449,17 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         tabId: TabId,
       }),
       execute: ({ tabId, ...options }, { signal }) =>
-        withPage(tabs, signal, tabId, (target) => target.evaluate(snapshotInPage, options)),
+        withPage(browser, signal, tabId, (target) => target.evaluate(snapshotInPage, options)),
     }),
     scriptTool({
       name: "page_goto",
       description: "Navigate and wait for the page to load.",
       parameters: obj({ url: str(), tabId: TabId }),
       returns: obj({ url: str(), title: str() }),
-      execute: async ({ url, tabId }, { signal }) => {
+      execute: async ({ url, tabId }, { signal, ask }) => {
         assertControllable(url);
-        return withPage(tabs, signal, tabId, async (target, signal) => {
+        return withPage(browser, signal, tabId, async (target, signal) => {
+          await approveNavigation(sites, known, ask, target.url(), url);
           await target.goto(url, { signal });
           return { url: target.url(), title: await target.title() };
         });
@@ -378,60 +469,111 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       name: "page_click",
       description: "Click an element.",
       parameters: obj({ ...Target, navigation: Navigation }),
-      execute: (input, { signal }) =>
-        act(tabs, input, signal, async (handle) => {
-          const { x, y } = await pointAt(handle);
-          await handle.frame.page().mouse.click(x, y);
-        }),
+      execute: (input, { signal, ask }) =>
+        act(
+          browser,
+          input,
+          signal,
+          async (handle) => {
+            const { x, y } = await pointAt(handle);
+            await handle.frame.page().mouse.click(x, y);
+          },
+          async (handle, target) => {
+            const info = await describe(handle);
+            if (info.submits) {
+              await approveOn(browser, ask, target, handle, "Submit", `click “${info.label}”`);
+            }
+          },
+        ),
     }),
     scriptTool({
       name: "page_fill",
       description: "Replace the value of a text field, select, or contenteditable element.",
       parameters: obj({ ...Target, text: str() }),
-      execute: (input, { signal }) =>
-        act(tabs, input, signal, async (handle, signal) => {
-          await assertFits(handle, input.text);
-          // Puppeteer fills these by clicking them its own way, which hangs in a background tab.
-          if (
-            await handle.evaluate(
-              (el) =>
-                el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio"),
-            )
-          ) {
-            throw new Error("This is a checkbox or radio button: click it with page_click.");
-          }
-          // Without the checks that wait for a rendered frame, which never comes in a background
-          // tab. Filling focuses the field and types, so it needs no scrolling.
-          await handle
-            .asLocator()
-            .setEnsureElementIsInTheViewport(false)
-            .setWaitForStableBoundingBox(false)
-            .fill(input.text, { signal });
-        }),
+      execute: (input, { signal, ask }) =>
+        act(
+          browser,
+          input,
+          signal,
+          async (handle, signal) => {
+            await assertFits(handle, input.text);
+            // Puppeteer fills these by clicking them its own way, which hangs in a background tab.
+            if (
+              await handle.evaluate(
+                (el) =>
+                  el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio"),
+              )
+            ) {
+              throw new Error("This is a checkbox or radio button: click it with page_click.");
+            }
+            // Without the checks that wait for a rendered frame, which never comes in a background
+            // tab. Filling focuses the field and types, so it needs no scrolling.
+            await handle
+              .asLocator()
+              .setEnsureElementIsInTheViewport(false)
+              .setWaitForStableBoundingBox(false)
+              .fill(input.text, { signal });
+          },
+          (handle, target) => approveTyping(browser, ask, target, handle, input.text),
+        ),
     }),
     scriptTool({
       name: "page_type",
       description: "Type text into an element, after its current value.",
       parameters: obj({ ...Target, text: str() }),
-      execute: (input, { signal }) =>
-        act(tabs, input, signal, async (handle) => {
-          await assertFits(handle, input.text);
-          await handle.type(input.text);
-        }),
+      execute: (input, { signal, ask }) =>
+        act(
+          browser,
+          input,
+          signal,
+          async (handle) => {
+            await assertFits(handle, input.text);
+            await handle.type(input.text);
+          },
+          (handle, target) => approveTyping(browser, ask, target, handle, input.text),
+        ),
     }),
     scriptTool({
       name: "page_press",
       description:
         'Press a key such as "Enter", "Tab" or "ArrowDown", or a combination such as "ControlOrMeta+A" (Command on macOS, Control elsewhere), on an element, or on the focused element when no target is given.',
       parameters: obj({ ...Target, key: str(), navigation: Navigation }),
-      execute: (input, { signal }) => {
+      execute: (input, { signal, ask }) => {
+        const enter = pressesKey(input.key, "Enter");
+        const space = pressesKey(input.key, "Space");
+        /** Pressing Enter in a field or on a button, or Space on one, can submit or send. */
+        const check = async (handle: ElementHandle<Element>, target: Page) => {
+          if (!enter && !space) return;
+          const info = await describe(handle);
+          if (info.submits || (enter && info.editable && !info.search)) {
+            const where = info.editable ? `in “${info.label}”` : `on “${info.label}”`;
+            await approveOn(browser, ask, target, handle, "Submit", `press ${input.key} ${where}`);
+          }
+        };
         if (input.ref || input.selector) {
-          return act(tabs, input, signal, async (handle) => {
-            await handle.focus();
-            await pressKeys(handle.frame.page().keyboard, input.key);
-          });
+          return act(
+            browser,
+            input,
+            signal,
+            async (handle) => {
+              await handle.focus();
+              await pressKeys(handle.frame.page().keyboard, input.key);
+            },
+            check,
+          );
         }
-        return withPage(tabs, signal, input.tabId, async (target, signal) => {
+        return withPage(browser, signal, input.tabId, async (target, signal) => {
+          if (enter || space) {
+            const focused = await target.evaluateHandle(
+              () => document.activeElement ?? document.body,
+            );
+            const handle = focused.asElement() as ElementHandle<Element> | null;
+            try {
+              if (handle) await check(handle, target);
+            } finally {
+              await focused.dispose();
+            }
+          }
           if (!input.navigation) return pressKeys(target.keyboard, input.key);
           await Promise.all([
             target.waitForNavigation({ signal }),
@@ -448,7 +590,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         ...Target,
         name: str({ description: 'The attached file\'s name, e.g. "resume.pdf".' }),
       }),
-      execute: async (input, { signal, files }) => {
+      execute: async (input, { signal, files, ask }) => {
         const file = await files.get(input.name);
         if (!file) {
           const names = await files.names();
@@ -463,10 +605,17 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
           type: file.type,
           data: new Uint8Array(await file.arrayBuffer()).toBase64(),
         };
-        return act(tabs, input, signal, async (handle) => {
-          const error = await handle.evaluate(uploadInPage, upload);
-          if (error) throw new Error(error);
-        });
+        return act(
+          browser,
+          input,
+          signal,
+          async (handle) => {
+            const error = await handle.evaluate(uploadInPage, upload);
+            if (error) throw new Error(error);
+          },
+          (handle, target) =>
+            approveOn(browser, ask, target, handle, "Upload", `upload “${file.name}”`),
+        );
       },
     }),
     scriptTool({
@@ -475,14 +624,14 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       parameters: obj({ ...Target, values: arr(str()) }),
       returns: arr(str()),
       execute: (input, { signal }) =>
-        act(tabs, input, signal, (handle) => handle.select(...input.values)),
+        act(browser, input, signal, (handle) => handle.select(...input.values)),
     }),
     scriptTool({
       name: "page_hover",
       description: "Move the mouse over an element.",
       parameters: obj(Target),
       execute: (input, { signal }) =>
-        act(tabs, input, signal, async (handle) => {
+        act(browser, input, signal, async (handle) => {
           const { x, y } = await pointAt(handle);
           await handle.frame.page().mouse.move(x, y);
         }),
@@ -493,8 +642,23 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         "Evaluate a JavaScript expression in the page and return its JSON value. Promises are awaited. Use an IIFE for statements: (() => { ... })().",
       parameters: obj({ expression: str(), tabId: TabId }),
       returns: unknown(),
-      execute: ({ expression, tabId }, { signal }) =>
-        withPage(tabs, signal, tabId, (target) => target.evaluate(expression)),
+      execute: ({ expression, tabId }, { signal, ask }) =>
+        withPage(browser, signal, tabId, async (target) => {
+          // Page JavaScript can do anything a click or a keypress can, so it needs approval too.
+          const url = target.url();
+          const site = siteOf(url);
+          const asked = await approve(sites, ask, {
+            url,
+            header: "Run script",
+            action: `run its own JavaScript on ${site}, which can read and change anything there`,
+          });
+          if (asked && target.url() !== url) {
+            throw new Error(
+              "The page changed while the user was deciding, so nothing was done. Try again on the page as it is now.",
+            );
+          }
+          return target.evaluate(expression);
+        }),
     }),
     scriptTool({
       name: "page_wait_for",
@@ -507,7 +671,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
         tabId: TabId,
       }),
       execute: ({ selector, navigation, timeoutMs, tabId }, { signal }) =>
-        withPage(tabs, signal, tabId, async (target, signal) => {
+        withPage(browser, signal, tabId, async (target, signal) => {
           if (selector) {
             await (
               await target.waitForSelector(selector, { visible: true, timeout: timeoutMs, signal })
@@ -526,7 +690,7 @@ export function browserTools(tabs: AttachedTabs): Tool[] {
       parameters: obj({ ...Target, fullPage: opt(bool()) }),
       returns: Image,
       execute: ({ ref, selector, tabId, fullPage }, { signal }): Promise<ImageContent> =>
-        withPage(tabs, signal, tabId, async (target, signal) => {
+        withPage(browser, signal, tabId, async (target, signal) => {
           const options = { type: "jpeg", quality: 70, encoding: "base64" } as const;
           // In a background tab, Chrome sometimes produces no frame to capture (after a mouse
           // move, for one) until the tab is brought to the front.

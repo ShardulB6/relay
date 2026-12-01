@@ -20,10 +20,11 @@ import {
 } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 
-import { defineTool } from "./plugin.ts";
+import { defineTool, type Tool } from "./plugin.ts";
 import { Attachments } from "./attachments.ts";
+import { Questions } from "./questions.ts";
 import { chromeStore } from "./storage.ts";
 import { toPiTool } from "./tools.ts";
 
@@ -32,8 +33,11 @@ const attachments = new Attachments(chromeStore("attachments"));
 const context = BACKGROUND_CONTEXT;
 const IMAGE = { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" };
 
-/** Run `code` as the model's script, with a `value_of` tool, and return what the model got back. */
-async function runScript(code: string) {
+/**
+ * Run `code` as the model's script, with a `value_of` tool and any `extra` ones, and return what
+ * the model got back.
+ */
+async function runScript(code: string, questions = new Questions(), extra: Tool[] = []) {
   const values = {
     text: "hello",
     object: { a: 1 },
@@ -51,10 +55,14 @@ async function runScript(code: string) {
         return values[kind];
       },
     }),
+    ...extra,
   ];
   const registry = createRegistry();
   registry.install(
-    defineExtension({ name: "test", tools: tools.map((tool) => toPiTool(tool, attachments)) }),
+    defineExtension({
+      name: "test",
+      tools: tools.map((tool) => toPiTool(tool, { attachments, questions })),
+    }),
   );
   const wasm = createRequire(import.meta.url).resolve("quickjs-wasi/quickjs.wasm");
   registry.install(
@@ -121,9 +129,43 @@ test("a tool's callers decide whether the model, scripts, or both may call it", 
         ...(callers ? { callers } : {}),
         execute: async () => "ok",
       }),
-      attachments,
+      { attachments, questions: new Questions() },
     );
   expect(tool(["scripts"]).callers).toEqual(["tools"]);
   expect(tool(["model"]).callers).toEqual(["model"]);
   expect(tool().callers).toEqual(["model", "tools"]);
+});
+
+test("a tool a script calls can ask the user, and gets the answer", async () => {
+  const questions = new Questions();
+  const ask = vi
+    .spyOn(questions, "ask")
+    .mockImplementation(async (_conversation, _call, asked) => ({
+      answers: asked.map(({ question }) => ({ question, answers: ["Allow"] })),
+      dismissed: false,
+    }));
+  const confirm = defineTool({
+    name: "confirm_it",
+    description: "Asks the user.",
+    parameters: obj({}),
+    callers: ["scripts"],
+    execute: async (_args, options) =>
+      options.ask({
+        header: "Approve",
+        question: "Allow it?",
+        options: [{ label: "Allow" }, { label: "Don't allow" }],
+      }),
+  });
+
+  const text = await runScript("return await tools.confirm_it({});", questions, [confirm]);
+  expect(JSON.parse(text.slice(text.indexOf("[")))).toEqual(["Allow"]);
+  // Asked under the script's own nested call, which the UI shows in the conversation.
+  const [, callId, asked] = ask.mock.calls[0]!;
+  expect(callId).toContain("/");
+  expect(asked.map(({ question }) => question)).toEqual(["Allow it?"]);
+
+  // A dismissed question answers nothing.
+  ask.mockResolvedValueOnce({ answers: [{ question: "Allow it?", answers: [] }], dismissed: true });
+  const dismissed = await runScript("return await tools.confirm_it({});", questions, [confirm]);
+  expect(JSON.parse(dismissed.slice(dismissed.indexOf("[")))).toEqual([]);
 });

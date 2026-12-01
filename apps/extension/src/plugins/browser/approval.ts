@@ -1,0 +1,212 @@
+import type { ToolOptions } from "../../core/plugin.ts";
+import { siteOf, type SitePolicies } from "./sites.ts";
+
+export const ALLOW = "Allow";
+export const DENY = "Don't allow";
+
+/** The error a tool fails with on a site the user blocked. */
+export function blockedError(site: string): Error {
+  return new Error(
+    `The user has blocked Relay on ${site}: it cannot read or control that site. Do not try to reach it another way; tell the user.`,
+  );
+}
+
+/** Fail if the user blocked the site `url` is on. */
+export async function assertNotBlocked(sites: SitePolicies, url: string): Promise<void> {
+  if ((await sites.policy(url)) === "block") throw blockedError(siteOf(url));
+}
+
+/**
+ * Let `action` go ahead on the site `url` is on, as its policy says: at once on an allowed site,
+ * never on a blocked one, and otherwise once the user approves it. Resolves to whether the user
+ * was asked, since the page may have changed while they decided.
+ */
+export async function approve(
+  sites: SitePolicies,
+  ask: ToolOptions["ask"],
+  { url, header, action }: { url: string; header: string; action: string },
+): Promise<boolean> {
+  const site = siteOf(url);
+  const policy = await sites.policy(url);
+  if (policy === "block") throw blockedError(site);
+  if (policy === "allow") return false;
+  const always = `Always allow on ${site}`;
+  const answer = await ask({
+    header,
+    question: `Allow Relay to ${action}?`,
+    options: [
+      { label: ALLOW, description: "Just this once." },
+      {
+        label: always,
+        description: `Relay won't ask again on ${site}. Change this in the Browser scripting plugin's settings.`,
+      },
+      { label: DENY },
+    ],
+  });
+  if (answer.includes(ALLOW)) return true;
+  if (answer.includes(always)) {
+    await sites.set(site, "allow");
+    return true;
+  }
+  const said = answer.filter((text) => text !== DENY).join("; ");
+  throw new Error(
+    `The user did not allow this${said ? ` and said: "${said}"` : ""}. Nothing was done. Do not try to do it another way; ask the user what they want instead.`,
+  );
+}
+
+/**
+ * Sites the user named in their messages, or was on when they sent one. Going to them is what
+ * they asked for, so it needs no approval; acting on them still follows their policy.
+ */
+export class KnownSites {
+  #sites = new Set<string>();
+
+  /** Remember the sites named in `text`, by hostname or URL. */
+  addFrom(text: string): void {
+    for (const [name] of text.toLowerCase().matchAll(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/g)) {
+      this.#sites.add(name);
+    }
+  }
+
+  add(site: string): void {
+    this.#sites.add(site);
+  }
+
+  /** Whether the user named `site`, or a domain it is part of. */
+  has(site: string): boolean {
+    const labels = site.split(".");
+    return labels.some((_, index) => this.#sites.has(labels.slice(index).join(".")));
+  }
+}
+
+/**
+ * Let a script take the tab from `from` to `to`. Staying on the site, or going to one the user
+ * named, needs no approval; any other site follows its policy.
+ */
+export async function approveNavigation(
+  sites: SitePolicies,
+  known: KnownSites,
+  ask: ToolOptions["ask"],
+  from: string | undefined,
+  to: string,
+): Promise<void> {
+  const site = siteOf(to);
+  let sameSite = false;
+  try {
+    sameSite = from !== undefined && siteOf(from) === site;
+  } catch {
+    // `from` is not a URL with a site, such as a blank tab.
+  }
+  if (sameSite || known.has(site)) return assertNotBlocked(sites, to);
+  await approve(sites, ask, { url: to, header: "New site", action: `open ${clip(to, 120)}` });
+}
+
+export function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** What an element is, as far as approvals go. */
+export interface ElementInfo {
+  /** What the user would call it, such as a button's text. */
+  label: string;
+  /** Clicking it, or pressing Enter on it, likely submits, sends, buys or deletes something. */
+  submits: boolean;
+  /** Text can be typed into it. */
+  editable: boolean;
+  /** It holds line breaks, though Enter there may send what it holds, as in a chat box. */
+  multiline: boolean;
+  /** A search field, where Enter only searches. */
+  search: boolean;
+  /** A field only the user may fill in. */
+  secret?: "password" | "payment" | "code";
+}
+
+/**
+ * Describe the element a script targets, or the control it is part of.
+ *
+ * Runs inside the page (serialized by `evaluate`), so it must stay self-contained.
+ */
+export function describeInPage(target: Element): ElementInfo {
+  const el = (target.closest(
+    "button, input, select, textarea, a[href], summary, [role=button], [role=link], [role=menuitem], [role=tab], [role=option], [contenteditable]",
+  ) ?? target) as HTMLElement;
+  const attr = (name: string) => el.getAttribute(name) ?? "";
+  const clean = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
+  const tag = el.tagName.toLowerCase();
+  const field = el as HTMLInputElement;
+  const type =
+    tag === "input"
+      ? (attr("type") || "text").toLowerCase()
+      : tag === "button"
+        ? (attr("type") || "submit").toLowerCase()
+        : "";
+  const button = tag === "button" || ["submit", "button", "reset", "image"].includes(type);
+  let label =
+    clean(attr("aria-label")) ||
+    clean(el.innerText) ||
+    (button ? clean(field.value) : "") ||
+    clean(attr("placeholder")) ||
+    clean(attr("title")) ||
+    clean(attr("name")) ||
+    tag;
+  if (label.length > 60) label = `${label.slice(0, 59)}…`;
+
+  const form = el.closest("form");
+  const search =
+    type === "search" ||
+    ["searchbox", "combobox"].includes(attr("role")) ||
+    /search/i.test(`${attr("aria-label")} ${attr("placeholder")} ${attr("name")} ${el.id}`) ||
+    form?.getAttribute("role") === "search" ||
+    !!form?.querySelector("input[type=search]");
+  // A form without a method may still send what it holds, from the page's own JavaScript.
+  const formSends =
+    !!form && !search && (form.getAttribute("method") ?? "").toLowerCase() !== "get";
+  const submitControl =
+    (tag === "button" && type === "submit") ||
+    (tag === "input" && (type === "submit" || type === "image"));
+  const consequential =
+    /\b(send|submit|pay|buy|purchase|place order|checkout|check out|delete|remove|confirm|publish|post|transfer|subscribe|unsubscribe|book|reserve|donate)\b/i;
+  const submits = (submitControl && formSends) || consequential.test(label);
+
+  const editable =
+    (tag === "input" &&
+      ![
+        "button",
+        "submit",
+        "reset",
+        "image",
+        "checkbox",
+        "radio",
+        "file",
+        "range",
+        "color",
+        "hidden",
+      ].includes(type)) ||
+    tag === "textarea" ||
+    el.isContentEditable === true;
+  const multiline = tag === "textarea" || el.isContentEditable === true;
+
+  const hints =
+    `${attr("autocomplete")} ${attr("name")} ${el.id} ${attr("aria-label")} ${attr("placeholder")}`.toLowerCase();
+  const secret =
+    type === "password"
+      ? "password"
+      : /one-time-code/.test(hints)
+        ? "code"
+        : /\bcc-|card.?(number|num|no)\b|cardnumber|\bcvc|\bcvv|\bcsc\b|security.?code/.test(hints)
+          ? "payment"
+          : undefined;
+  return { label, submits, editable, multiline, search, ...(secret ? { secret } : {}) };
+}
+
+/** Why the agent never fills in a secret field, and what to do instead. */
+export function secretError(secret: NonNullable<ElementInfo["secret"]>): Error {
+  const what = {
+    password: "passwords",
+    payment: "payment card details",
+    code: "one-time codes",
+  }[secret];
+  return new Error(
+    `This field takes ${what}, which Relay never types. Ask the user to fill it in themselves in the tab, then continue.`,
+  );
+}

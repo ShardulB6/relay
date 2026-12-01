@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 
-import type { AttachedFiles } from "../../core/plugin.ts";
+import type { AttachedFiles, UserQuestion } from "../../core/plugin.ts";
+import { chromeStore } from "../../core/storage.ts";
+import { describeInPage, KnownSites, type ElementInfo } from "./approval.ts";
+import { SitePolicies } from "./sites.ts";
 import { AttachedTabs, detachedError } from "./tabs.ts";
 import { browserTools, uploadInPage } from "./tools.ts";
 
@@ -17,6 +20,18 @@ afterEach(() => {
 
 const noFiles: AttachedFiles = { names: async () => [], get: async () => undefined };
 
+/** The user approves everything they are asked. */
+const allowAll = async (_question: UserQuestion) => ["Allow"];
+
+/** An element no approval is needed for. */
+const PLAIN: ElementInfo = {
+  label: "Details",
+  submits: false,
+  editable: false,
+  multiline: false,
+  search: false,
+};
+
 const RELAY_PAGE = "chrome-extension://relay/sidepanel.html";
 
 /** The browser tools over one tab at `url`, whose page has navigated to `pageUrl`. */
@@ -32,13 +47,15 @@ function harness(url: string, pageUrl = url, files = noFiles) {
   // The element in-page functions run on: a text <input> unless a test swaps it.
   class Input {
     type = "text";
+    isConnected = true;
     scrollIntoView = vi.fn();
   }
   vi.stubGlobal("HTMLInputElement", Input);
-  const target = { element: new Input() as object };
+  // What describeInPage reports for the element, which the stand-in elements are too bare for.
+  const target = { element: new Input() as object, info: PLAIN };
   const handle = {
     evaluate: vi.fn(async (fn: (el: never, ...args: never[]) => unknown, ...args: never[]) =>
-      fn(target.element as never, ...args),
+      fn === describeInPage ? target.info : fn(target.element as never, ...args),
     ),
     asLocator: () => locator,
     clickablePoint: vi.fn(async () => ({ x: 10, y: 20 })),
@@ -53,6 +70,8 @@ function harness(url: string, pageUrl = url, files = noFiles) {
     url: () => pageUrl,
     evaluate: vi.fn(async () => "evaluated"),
     goto: vi.fn(async () => null),
+    title: vi.fn(async () => "Page"),
+    evaluateHandle: vi.fn(async () => ({ asElement: () => handle, dispose: vi.fn() })),
     screenshot: vi.fn<() => Promise<string>>(async () => "jpeg"),
     waitForSelector: vi.fn(async (_selector: string, _options: { signal: AbortSignal }) => handle),
     keyboard,
@@ -67,10 +86,28 @@ function harness(url: string, pageUrl = url, files = noFiles) {
       query: vi.fn(async () => [{ id: 1, url }]),
     },
   });
-  const tools = new Map(browserTools(tabs).map((tool) => [tool.name, tool]));
+  const sites = new SitePolicies(chromeStore("plugin:browser"));
+  const known = new KnownSites();
+  const ask = vi.fn(allowAll);
+  const tools = new Map(browserTools({ tabs, sites, known }).map((tool) => [tool.name, tool]));
   const run = (name: string, args: unknown) =>
-    tools.get(name)!.execute(args as never, { signal: new AbortController().signal, files });
-  return { run, page, handle, target, Input, locator, fill, keyboard, mouse, attach, lost };
+    tools.get(name)!.execute(args as never, { signal: new AbortController().signal, files, ask });
+  return {
+    run,
+    page,
+    handle,
+    target,
+    Input,
+    locator,
+    fill,
+    keyboard,
+    mouse,
+    attach,
+    lost,
+    sites,
+    known,
+    ask,
+  };
 }
 
 test("scripts cannot control Relay's own pages, which can read its credentials", async () => {
@@ -119,11 +156,14 @@ test("a tool stopped before it attached does not attach after Stop detached ever
     tabs: { get: vi.fn(() => new Promise((resolve) => (showTab = resolve))) },
   });
   const tabs = new AttachedTabs();
-  const evaluate = browserTools(tabs).find((tool) => tool.name === "page_evaluate")!;
+  const sites = new SitePolicies(chromeStore("plugin:browser"));
+  const evaluate = browserTools({ tabs, sites, known: new KnownSites() }).find(
+    (tool) => tool.name === "page_evaluate",
+  )!;
   const stop = new AbortController();
   const running = evaluate.execute(
     { expression: "1", tabId: 1 },
-    { signal: stop.signal, files: noFiles },
+    { signal: stop.signal, files: noFiles, ask: allowAll },
   );
 
   stop.abort(new Error("Stopped"));
@@ -255,6 +295,8 @@ test("page_upload puts an attached file into the page's upload field", async () 
     get: async (name) => (name === "resume.pdf" ? resume : undefined),
   };
   const web = harness("https://example.com/", undefined, files);
+  // Approvals are tested on their own below.
+  await web.sites.set("example.com", "allow");
   web.handle.evaluate.mockResolvedValue(undefined as never);
 
   await web.run("page_upload", { selector: "#resume", name: "resume.pdf" });
@@ -358,5 +400,253 @@ describe("uploadInPage", () => {
     const between = new Element();
     page(new Form(new Element(between, new Input(), new Input())));
     expect(upload(between)).toMatch("Several file upload fields");
+  });
+});
+
+describe("approvals", () => {
+  /** What the user is asked, by question text. */
+  const asked = (web: ReturnType<typeof harness>) =>
+    web.ask.mock.calls.map(([question]) => question.question);
+
+  test("a blocked site cannot be read or controlled at all", async () => {
+    const web = harness("https://mail.example.com/");
+    // A site's rule covers its subdomains.
+    await web.sites.set("example.com", "block");
+    await expect(web.run("page_snapshot", {})).rejects.toThrow("blocked Relay on mail.example.com");
+    expect(web.attach).not.toHaveBeenCalled();
+    await expect(web.run("tabs_open", { url: "https://example.com/" })).rejects.toThrow(
+      "blocked Relay on example.com",
+    );
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+
+    // A tab that navigated to a blocked site after it was attached is refused too.
+    const navigated = harness("https://news.test/", "https://example.com/inbox");
+    await navigated.sites.set("example.com", "block");
+    await expect(navigated.run("page_snapshot", {})).rejects.toThrow("blocked");
+    expect(navigated.page.evaluate).not.toHaveBeenCalled();
+  });
+
+  test("a click that submits waits for the user's approval", async () => {
+    const web = harness("https://shop.example.com/cart");
+    web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    await web.run("page_click", { ref: "e4" });
+    expect(asked(web)).toEqual(["Allow Relay to click “Place order” on shop.example.com?"]);
+    expect(web.mouse.click).toHaveBeenCalledOnce();
+
+    web.ask.mockResolvedValueOnce(["Don't allow"]);
+    await expect(web.run("page_click", { ref: "e4" })).rejects.toThrow("did not allow this");
+    // What the user wrote instead reaches the agent.
+    web.ask.mockResolvedValueOnce(["Wait, use the other card"]);
+    await expect(web.run("page_click", { ref: "e4" })).rejects.toThrow(
+      'said: "Wait, use the other card"',
+    );
+    web.ask.mockResolvedValueOnce([]);
+    await expect(web.run("page_click", { ref: "e4" })).rejects.toThrow("did not allow this");
+    expect(web.mouse.click).toHaveBeenCalledOnce();
+
+    // A click that submits nothing needs no approval.
+    web.target.info = PLAIN;
+    await web.run("page_click", { ref: "e5" });
+    expect(web.ask).toHaveBeenCalledTimes(4);
+  });
+
+  test("“Always allow” allows the site from then on", async () => {
+    const web = harness("https://shop.example.com/cart");
+    web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    web.ask.mockResolvedValueOnce(["Always allow on shop.example.com"]);
+    await web.run("page_click", { ref: "e4" });
+    await web.run("page_click", { ref: "e4" });
+    expect(web.ask).toHaveBeenCalledOnce();
+    expect(web.mouse.click).toHaveBeenCalledTimes(2);
+    expect(await web.sites.list()).toEqual({ "shop.example.com": "allow" });
+  });
+
+  test("allowing every site asks for nothing, though a site may still ask or block", async () => {
+    const web = harness("https://shop.example.com/cart");
+    web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    await web.sites.setDefault("allow");
+    await web.run("page_click", { ref: "e4" });
+    expect(web.ask).not.toHaveBeenCalled();
+
+    await web.sites.set("shop.example.com", "ask");
+    await web.run("page_click", { ref: "e4" });
+    expect(web.ask).toHaveBeenCalledOnce();
+  });
+
+  test("nothing is done when the page changed while the user decided", async () => {
+    const web = harness("https://shop.example.com/cart");
+    web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    web.ask.mockImplementationOnce(async () => {
+      (web.target.element as { isConnected: boolean }).isConnected = false;
+      return ["Allow"];
+    });
+    await expect(web.run("page_click", { ref: "e4" })).rejects.toThrow("page changed");
+    expect(web.mouse.click).not.toHaveBeenCalled();
+  });
+
+  test("passwords, card details and one-time codes are never typed, even on allowed sites", async () => {
+    const web = harness("https://bank.example.com/login");
+    await web.sites.setDefault("allow");
+    for (const secret of ["password", "payment", "code"] as const) {
+      web.target.info = { ...PLAIN, editable: true, secret };
+      await expect(web.run("page_fill", { ref: "e2", text: "hunter2" })).rejects.toThrow(
+        "Ask the user to fill it in themselves",
+      );
+      await expect(web.run("page_type", { ref: "e2", text: "hunter2" })).rejects.toThrow(
+        "Ask the user to fill it in themselves",
+      );
+    }
+    expect(web.fill).not.toHaveBeenCalled();
+    expect(web.handle.type).not.toHaveBeenCalled();
+  });
+
+  test("Enter in a field may submit it, except in a search field or with Shift", async () => {
+    vi.stubGlobal("navigator", { platform: "Linux x86_64" });
+    const web = harness("https://chat.example.com/");
+    web.target.info = { ...PLAIN, label: "Message", editable: true, multiline: true };
+    await web.run("page_press", { ref: "e3", key: "Enter" });
+    expect(asked(web)).toEqual(["Allow Relay to press Enter in “Message” on chat.example.com?"]);
+    // The focused element, when the press has no target.
+    await web.run("page_press", { key: "Enter" });
+    expect(web.ask).toHaveBeenCalledTimes(2);
+
+    await web.run("page_press", { ref: "e3", key: "Shift+Enter" });
+    await web.run("page_press", { ref: "e3", key: "Tab" });
+    web.target.info = { ...PLAIN, label: "Search", editable: true, search: true };
+    await web.run("page_press", { ref: "e3", key: "Enter" });
+    expect(web.ask).toHaveBeenCalledTimes(2);
+
+    // Typing a line break into a chat box presses Enter too.
+    web.target.info = { ...PLAIN, label: "Message", editable: true, multiline: true };
+    web.target.element = { isConnected: true };
+    await web.run("page_type", { ref: "e3", text: "Hi\nBye" });
+    expect(web.ask).toHaveBeenCalledTimes(3);
+    await web.run("page_type", { ref: "e3", text: "Hi" });
+    expect(web.ask).toHaveBeenCalledTimes(3);
+  });
+
+  test("uploads and the agent's own page JavaScript need approval", async () => {
+    const resume = new File(["%PDF"], "resume.pdf", { type: "application/pdf" });
+    const files: AttachedFiles = { names: async () => ["resume.pdf"], get: async () => resume };
+    const web = harness("https://jobs.example.com/apply", undefined, files);
+    const inPage = web.handle.evaluate.getMockImplementation()!;
+    web.handle.evaluate.mockImplementation(async (fn, ...args) =>
+      fn === uploadInPage ? undefined : inPage(fn, ...args),
+    );
+    await web.run("page_upload", { ref: "e9", name: "resume.pdf" });
+    await web.run("page_evaluate", { expression: "document.title" });
+    expect(asked(web)).toEqual([
+      "Allow Relay to upload “resume.pdf” on jobs.example.com?",
+      "Allow Relay to run its own JavaScript on jobs.example.com, which can read and change anything there?",
+    ]);
+
+    web.ask.mockResolvedValueOnce(["Don't allow"]);
+    await expect(web.run("page_evaluate", { expression: "document.title" })).rejects.toThrow(
+      "did not allow",
+    );
+    expect(web.page.evaluate).toHaveBeenCalledOnce();
+  });
+
+  test("going to another site needs approval, unless the user named it", async () => {
+    const web = harness("https://news.example.com/");
+    await web.run("page_goto", { url: "https://news.example.com/world" });
+    expect(web.ask).not.toHaveBeenCalled();
+
+    await web.run("page_goto", { url: "https://evil.test/?q=secret" });
+    expect(asked(web)).toEqual(["Allow Relay to open https://evil.test/?q=secret?"]);
+    web.ask.mockResolvedValueOnce(["Don't allow"]);
+    await expect(web.run("tabs_open", { url: "https://evil.test/" })).rejects.toThrow(
+      "did not allow",
+    );
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+
+    web.known.addFrom("Compare prices on https://www.shop.test/deals and other.example");
+    await web.run("tabs_open", { url: "https://www.shop.test/deals" });
+    await web.run("page_goto", { url: "https://other.example/" });
+    expect(web.ask).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("describeInPage", () => {
+  /** Just enough of a DOM element for describeInPage. */
+  function element(
+    tagName: string,
+    attributes: Record<string, string> = {},
+    {
+      text = "",
+      form = null as object | null,
+      editable = false,
+      control = null as object | null,
+    } = {},
+  ) {
+    const el = {
+      tagName: tagName.toUpperCase(),
+      id: attributes.id ?? "",
+      innerText: text,
+      value: attributes.value ?? "",
+      isContentEditable: editable,
+      getAttribute: (name: string) => attributes[name] ?? null,
+      closest: (selector: string) => (selector === "form" ? form : (control ?? el)),
+    };
+    return el as unknown as Element;
+  }
+  const form = (attributes: Record<string, string> = {}, hasSearch = false) => ({
+    getAttribute: (name: string) => attributes[name] ?? null,
+    querySelector: () => (hasSearch ? {} : null),
+  });
+
+  test("a form's submit button submits, unless the form only searches", () => {
+    const login = form({ method: "post" });
+    expect(describeInPage(element("button", {}, { text: "Continue", form: login }))).toMatchObject({
+      label: "Continue",
+      submits: true,
+    });
+    // A form without a method may still send, from the page's own JavaScript.
+    expect(describeInPage(element("button", {}, { text: "Next", form: form() })).submits).toBe(
+      true,
+    );
+    expect(
+      describeInPage(element("button", {}, { text: "Go", form: form({ role: "search" }) })).submits,
+    ).toBe(false);
+    expect(
+      describeInPage(element("button", { type: "button" }, { text: "Show more", form: login }))
+        .submits,
+    ).toBe(false);
+  });
+
+  test("buttons and links that send, buy or delete submit wherever they are", () => {
+    for (const text of ["Send", "Place order", "Delete account", "Pay now", "Post"]) {
+      expect(describeInPage(element("div", { role: "button" }, { text })).submits).toBe(true);
+    }
+    for (const text of ["Posts", "Settings", "Show details"]) {
+      expect(describeInPage(element("a", { href: "/x" }, { text })).submits).toBe(false);
+    }
+    // The control a click inside lands on, such as a button around an icon.
+    const button = element("button", { "aria-label": "Send message", type: "button" });
+    expect(describeInPage(element("svg", {}, { control: button }))).toMatchObject({
+      label: "Send message",
+      submits: true,
+    });
+  });
+
+  test("fields are editable, search fields say so, and secrets are recognized", () => {
+    expect(describeInPage(element("input", { name: "q", type: "search" }))).toMatchObject({
+      editable: true,
+      search: true,
+    });
+    expect(describeInPage(element("textarea", { placeholder: "Message" }))).toMatchObject({
+      label: "Message",
+      editable: true,
+      multiline: true,
+      search: false,
+    });
+    expect(describeInPage(element("div", {}, { editable: true })).multiline).toBe(true);
+    expect(describeInPage(element("input", { type: "checkbox" })).editable).toBe(false);
+
+    expect(describeInPage(element("input", { type: "password" })).secret).toBe("password");
+    expect(describeInPage(element("input", { autocomplete: "cc-number" })).secret).toBe("payment");
+    expect(describeInPage(element("input", { name: "cvv" })).secret).toBe("payment");
+    expect(describeInPage(element("input", { autocomplete: "one-time-code" })).secret).toBe("code");
+    expect(describeInPage(element("input", { name: "email" })).secret).toBeUndefined();
   });
 });

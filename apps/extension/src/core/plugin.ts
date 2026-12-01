@@ -80,6 +80,24 @@ export interface ToolOptions {
   signal: AbortSignal;
   /** The files the user attached to the conversation the tool runs in. */
   files: AttachedFiles;
+  /**
+   * Ask the user a question in the message box and wait for the answer, for a decision the tool
+   * must not make alone, such as approving an action. Resolves to the labels of the options the
+   * user picked, or to what they wrote instead; empty when they dismissed it. Rejects when the
+   * tool is stopped.
+   */
+  ask: (question: UserQuestion) => Promise<string[]>;
+}
+
+/** A question for the user, shown with the same controls as the agent's own questions. */
+export interface UserQuestion {
+  /** A label of at most a few words, e.g. "Approve". */
+  header: string;
+  /** The full question, ending with a question mark. */
+  question: string;
+  /** 2–4 choices, or none when the user must type the answer. */
+  options: { label: string; description?: string }[];
+  multiSelect?: boolean;
 }
 
 /** Files the user attached to a conversation, by name. */

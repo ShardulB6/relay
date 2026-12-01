@@ -5,7 +5,6 @@ import {
   type Registry,
 } from "@earendil-works/pi-durable";
 
-import type { Attachments } from "./attachments.ts";
 import { errorMessage } from "./errors.ts";
 import type {
   RelayAPI,
@@ -17,20 +16,18 @@ import type {
   Tool,
 } from "./plugin.ts";
 import { chromeStore } from "./storage.ts";
-import { toPiTool } from "./tools.ts";
+import { toPiTool, type ToolServices } from "./tools.ts";
 
 /** Plugin ids name the plugin's pi extension and prompt sections, so they follow pi's key rules. */
 const PLUGIN_ID = /^[a-z][a-z0-9_-]*$/;
 
-export interface HostDependencies {
+export interface HostDependencies extends ToolServices {
   /** Where plugins' tools and prompt sections are installed. */
   registry: Registry;
   /** Extensions installed after the plugins, whose names and tools plugins must not take. */
   reserved: readonly Extension[];
   /** Report a plugin failure to the user. */
   notify(message: string): void;
-  /** The files tools get from the conversation they run in. */
-  attachments: Attachments;
 }
 
 export interface LoadedPlugin {
@@ -110,7 +107,7 @@ export class PluginHost {
       this.#deps.registry.install(
         defineExtension({
           name: plugin.id,
-          tools: tools.map((tool) => toPiTool(tool, this.#deps.attachments)),
+          tools: tools.map((tool) => toPiTool(tool, this.#deps)),
           sections: prompts.map((text, index) =>
             section(`${plugin.id}-${index}`, () => text, { tag: false }),
           ),
