@@ -11,6 +11,13 @@ catalog:
   vite-plus: 0.3.1
 overrides:
   vite@*: "catalog:"
+patchedDependencies:
+  # MessageScroller scrolls to a user message's anchor only the first time it sees it, but anchors
+  # already on screen (an opened conversation, "Load earlier") were never marked seen. When an
+  # answer finished, its streaming row became its saved row without changing the row count, and
+  # the scroller took that for a new anchor and jumped up to the oldest unseen one. The patch marks
+  # every anchor on screen as seen after each content change.
+  "@shadcn/react@0.3.1": patches/@shadcn__react@0.3.1.patch
 peerDependencyRules:
   allowAny:
     - vite
