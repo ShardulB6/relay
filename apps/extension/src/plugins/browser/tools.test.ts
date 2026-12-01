@@ -2,7 +2,13 @@ import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 
 import type { AttachedFiles, UserQuestion } from "../../core/plugin.ts";
 import { chromeStore } from "../../core/storage.ts";
-import { describeInPage, KnownSites, type ElementInfo } from "./approval.ts";
+import {
+  describeInPage,
+  focusedInPage,
+  hitInPage,
+  KnownSites,
+  type ElementInfo,
+} from "./approval.ts";
 import { SitePolicies } from "./sites.ts";
 import { AttachedTabs, detachedError } from "./tabs.ts";
 import { browserTools, uploadInPage } from "./tools.ts";
@@ -30,7 +36,10 @@ const PLAIN: ElementInfo = {
   editable: false,
   multiline: false,
   search: false,
+  frame: false,
 };
+/** A single-line text field. */
+const FIELD: ElementInfo = { ...PLAIN, label: "Name", editable: true };
 
 const RELAY_PAGE = "chrome-extension://relay/sidepanel.html";
 
@@ -51,11 +60,35 @@ function harness(url: string, pageUrl = url, files = noFiles) {
     scrollIntoView = vi.fn();
   }
   vi.stubGlobal("HTMLInputElement", Input);
-  // What describeInPage reports for the element, which the stand-in elements are too bare for.
-  const target = { element: new Input() as object, info: PLAIN };
+  // What describeInPage reports for the element, which the stand-in elements are too bare for;
+  // and what has the focus, and what a click lands on, when not the element itself.
+  const target = {
+    element: new Input() as object,
+    info: FIELD,
+    focused: undefined as Other | undefined,
+    hit: undefined as Other | null | undefined,
+  };
+  /** In-page functions get elements for the handles they are passed. */
+  const unwrap = (args: unknown[]) =>
+    args.map((arg) => (arg === handle ? target.element : arg instanceof Other ? arg.element : arg));
+  /** Another element on the page. */
+  class Other {
+    element = { isConnected: true };
+    info: ElementInfo;
+    constructor(info: ElementInfo = PLAIN) {
+      this.info = info;
+    }
+    evaluate = vi.fn(async (fn: (el: never, ...args: never[]) => unknown, ...args: never[]) =>
+      fn === describeInPage ? this.info : fn(this.element as never, ...(unwrap(args) as never[])),
+    );
+    asElement = () => this;
+    dispose = vi.fn();
+  }
   const handle = {
     evaluate: vi.fn(async (fn: (el: never, ...args: never[]) => unknown, ...args: never[]) =>
-      fn === describeInPage ? target.info : fn(target.element as never, ...args),
+      fn === describeInPage
+        ? target.info
+        : fn(target.element as never, ...(unwrap(args) as never[])),
     ),
     asLocator: () => locator,
     clickablePoint: vi.fn(async () => ({ x: 10, y: 20 })),
@@ -71,7 +104,17 @@ function harness(url: string, pageUrl = url, files = noFiles) {
     evaluate: vi.fn(async () => "evaluated"),
     goto: vi.fn(async () => null),
     title: vi.fn(async () => "Page"),
-    evaluateHandle: vi.fn(async () => ({ asElement: () => handle, dispose: vi.fn() })),
+    evaluateHandle: vi.fn(async (fn: unknown) => {
+      const found =
+        fn === focusedInPage
+          ? (target.focused ?? handle)
+          : fn === hitInPage
+            ? target.hit === undefined
+              ? handle
+              : target.hit
+            : handle;
+      return { asElement: () => found, dispose: vi.fn() };
+    }),
     screenshot: vi.fn<() => Promise<string>>(async () => "jpeg"),
     waitForSelector: vi.fn(async (_selector: string, _options: { signal: AbortSignal }) => handle),
     keyboard,
@@ -98,6 +141,7 @@ function harness(url: string, pageUrl = url, files = noFiles) {
     handle,
     target,
     Input,
+    Other,
     locator,
     fill,
     keyboard,
@@ -476,12 +520,115 @@ describe("approvals", () => {
   test("nothing is done when the page changed while the user decided", async () => {
     const web = harness("https://shop.example.com/cart");
     web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    // A dialog opened over the button.
     web.ask.mockImplementationOnce(async () => {
-      (web.target.element as { isConnected: boolean }).isConnected = false;
+      web.target.hit = new web.Other();
       return ["Allow"];
     });
     await expect(web.run("page_click", { ref: "e4" })).rejects.toThrow("page changed");
     expect(web.mouse.click).not.toHaveBeenCalled();
+
+    // The focus moved to another field.
+    web.target.hit = undefined;
+    web.target.info = FIELD;
+    web.ask.mockImplementationOnce(async () => {
+      web.target.focused = new web.Other(FIELD);
+      return ["Allow"];
+    });
+    await expect(web.run("page_press", { ref: "e2", key: "Enter" })).rejects.toThrow(
+      "page changed",
+    );
+    expect(web.keyboard.press).not.toHaveBeenCalled();
+
+    // The page navigated.
+    web.target.focused = undefined;
+    web.ask.mockImplementationOnce(async () => {
+      web.page.url = () => "https://shop.example.com/receipt";
+      return ["Allow"];
+    });
+    await expect(web.run("page_press", { ref: "e2", key: "Enter" })).rejects.toThrow(
+      "page changed",
+    );
+    expect(web.keyboard.press).not.toHaveBeenCalled();
+  });
+
+  test("a click is checked against what it lands on, not only what it aims at", async () => {
+    const web = harness("https://shop.example.com/cart");
+    web.target.info = PLAIN;
+    // Aimed at the checkout form, it lands on its "Place order" button.
+    const button = new web.Other({ ...PLAIN, label: "Place order", submits: true });
+    Object.assign(button.element, { parentNode: web.target.element });
+    web.target.hit = button;
+    await web.run("page_click", { selector: "form#checkout" });
+    expect(asked(web)).toEqual(["Allow Relay to click “Place order” on shop.example.com?"]);
+
+    // Something on top of it would take the click.
+    web.target.hit = new web.Other();
+    await expect(web.run("page_click", { ref: "e4" })).rejects.toThrow("on top of that element");
+    web.target.hit = null;
+    await expect(web.run("page_click", { ref: "e4" })).rejects.toThrow("on top of that element");
+
+    // Relay cannot see what a click inside a frame would do.
+    web.target.hit = undefined;
+    web.target.info = { ...PLAIN, label: "iframe", frame: true };
+    await expect(web.run("page_click", { ref: "e4" })).rejects.toThrow("embedded frame");
+    expect(web.mouse.click).toHaveBeenCalledOnce();
+  });
+
+  test("keys are checked against the element that has the focus", async () => {
+    const web = harness("https://shop.example.com/cart");
+    // A target that cannot take the focus leaves it on a field, which would get the keys.
+    web.target.info = PLAIN;
+    web.target.focused = new web.Other(FIELD);
+    await expect(web.run("page_press", { selector: "div.footer", key: "Enter" })).rejects.toThrow(
+      "cannot take the keyboard focus",
+    );
+    await expect(web.run("page_type", { selector: "div.footer", text: "x" })).rejects.toThrow(
+      "cannot take the keyboard focus",
+    );
+    // Keys that only move around may go elsewhere.
+    await web.run("page_press", { selector: "ul.results", key: "ArrowDown" });
+    expect(web.keyboard.press).toHaveBeenCalledOnce();
+
+    // Without a target, the focused element is the one checked.
+    await web.run("page_press", { key: "Enter" });
+    expect(asked(web)).toEqual(["Allow Relay to press Enter in “Name” on shop.example.com?"]);
+
+    // Inside a frame, such as a card form, Relay cannot see what has the focus.
+    web.target.focused = new web.Other({ ...PLAIN, frame: true });
+    await expect(web.run("page_press", { key: "4" })).rejects.toThrow("embedded frame");
+    await expect(web.run("page_press", { key: "Enter" })).rejects.toThrow("embedded frame");
+    await web.run("page_press", { key: "Tab" });
+    expect(web.keyboard.press).toHaveBeenCalledTimes(3);
+  });
+
+  test("every way of pressing Enter or Space is caught", async () => {
+    const web = harness("https://shop.example.com/cart");
+    // Puppeteer types "\r" and "\n" as Enter.
+    await web.run("page_press", { ref: "e2", key: "\n" });
+    await web.run("page_press", { ref: "e2", key: "NumpadEnter" });
+    // Shift+Enter still submits a single-line field.
+    await web.run("page_press", { ref: "e2", key: "Shift+Enter" });
+    expect(web.ask).toHaveBeenCalledTimes(3);
+    // A multi-line field takes it as a new line.
+    web.target.info = { ...FIELD, multiline: true };
+    await web.run("page_press", { ref: "e2", key: "Shift+Enter" });
+    expect(web.ask).toHaveBeenCalledTimes(3);
+
+    web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    await web.run("page_press", { ref: "e4", key: "Shift+ " });
+    await web.run("page_press", { ref: "e4", key: "Space" });
+    await web.run("page_press", { ref: "e4", key: "Shift+Enter" });
+    expect(web.ask).toHaveBeenCalledTimes(6);
+
+    // Typing presses keys too, so only text fields take it.
+    await expect(web.run("page_type", { ref: "e4", text: "\n" })).rejects.toThrow(
+      "not a text field",
+    );
+    await expect(web.run("page_type", { ref: "e4", text: " " })).rejects.toThrow(
+      "not a text field",
+    );
+    expect(web.handle.type).not.toHaveBeenCalled();
   });
 
   test("passwords, card details and one-time codes are never typed, even on allowed sites", async () => {
@@ -498,6 +645,17 @@ describe("approvals", () => {
     }
     expect(web.fill).not.toHaveBeenCalled();
     expect(web.handle.type).not.toHaveBeenCalled();
+
+    // Nor key by key, though moving on from the field is fine.
+    web.target.info = { ...FIELD, secret: "password" };
+    await expect(web.run("page_press", { ref: "e2", key: "h" })).rejects.toThrow(
+      "Ask the user to fill it in themselves",
+    );
+    await expect(web.run("page_press", { ref: "e2", key: "ControlOrMeta+V" })).rejects.toThrow(
+      "Ask the user to fill it in themselves",
+    );
+    await web.run("page_press", { ref: "e2", key: "Tab" });
+    expect(web.keyboard.press).toHaveBeenCalledOnce();
   });
 
   test("Enter in a field may submit it, except in a search field or with Shift", async () => {
@@ -547,6 +705,41 @@ describe("approvals", () => {
     expect(web.page.evaluate).toHaveBeenCalledOnce();
   });
 
+  test("a blocked site's tabs show nothing about it, and cannot be switched to or closed", async () => {
+    const web = harness("https://mail.example.com/inbox");
+    await web.sites.set("example.com", "block");
+    const blocked = {
+      id: 1,
+      title: "Inbox (3) - me@example.com",
+      url: "https://mail.example.com/",
+    };
+    vi.mocked(chrome.tabs.query).mockResolvedValue([blocked] as never);
+    expect(await web.run("tabs_list", {})).toEqual([
+      expect.objectContaining({ id: 1, title: "", url: "(blocked by the user)" }),
+    ]);
+    expect(await web.run("tabs_current", {})).toMatchObject({ title: "" });
+    await expect(web.run("tabs_activate", { tabId: 1 })).rejects.toThrow("blocked");
+    await expect(web.run("tabs_close", { tabId: 1 })).rejects.toThrow("blocked");
+  });
+
+  test("a redirect to a blocked site is refused, and a trailing dot does not escape the block", async () => {
+    const web = harness("https://news.test/");
+    await web.sites.set("bank.example", "block");
+    await expect(web.run("page_goto", { url: "https://bank.example./" })).rejects.toThrow(
+      "blocked Relay on bank.example",
+    );
+
+    web.known.addFrom("open short.example");
+    web.page.goto.mockImplementation(async () => {
+      web.page.url = () => "https://bank.example/accounts";
+      return null;
+    });
+    await expect(web.run("page_goto", { url: "https://short.example/x" })).rejects.toThrow(
+      "blocked Relay on bank.example",
+    );
+    expect(web.page.title).not.toHaveBeenCalled();
+  });
+
   test("going to another site needs approval, unless the user named it", async () => {
     const web = harness("https://news.example.com/");
     await web.run("page_goto", { url: "https://news.example.com/world" });
@@ -586,7 +779,8 @@ describe("describeInPage", () => {
       value: attributes.value ?? "",
       isContentEditable: editable,
       getAttribute: (name: string) => attributes[name] ?? null,
-      closest: (selector: string) => (selector === "form" ? form : (control ?? el)),
+      closest: (selector: string) =>
+        selector === "form" ? form : selector === "label" ? null : (control ?? el),
     };
     return el as unknown as Element;
   }
@@ -612,6 +806,32 @@ describe("describeInPage", () => {
       describeInPage(element("button", { type: "button" }, { text: "Show more", form: login }))
         .submits,
     ).toBe(false);
+  });
+
+  test("a submit button outside its form, or in a whole-page form with a search box, submits", () => {
+    const button = element("button", { form: "checkout" }, { text: "Continue" });
+    Object.assign(button, { form: form({ method: "post" }) });
+    expect(describeInPage(button).submits).toBe(true);
+    // ASP.NET pages are one big form, header search box and all.
+    const page = form({ method: "post" }, true);
+    expect(describeInPage(element("button", {}, { text: "Apply", form: page })).submits).toBe(true);
+    expect(describeInPage(element("input", { name: "email" }, { form: page })).search).toBe(false);
+    expect(describeInPage(element("button", {}, { text: "Search", form: page })).submits).toBe(
+      false,
+    );
+  });
+
+  test("a label stands for its control", () => {
+    const control = element("button", {}, { text: "Go", form: form({ method: "post" }) });
+    const label = Object.assign(element("label", {}, { text: "Go" }), { control });
+    const span = element("span", {}, { text: "Go" });
+    Object.assign(span, { closest: (selector: string) => (selector === "label" ? label : span) });
+    expect(describeInPage(span).submits).toBe(true);
+  });
+
+  test("a keyword beyond the first 60 characters of a label still counts", () => {
+    const text = "Review the items in your basket and your delivery address, then place order";
+    expect(describeInPage(element("div", { role: "button" }, { text })).submits).toBe(true);
   });
 
   test("buttons and links that send, buy or delete submit wherever they are", () => {

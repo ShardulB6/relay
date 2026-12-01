@@ -7,6 +7,7 @@ test("a site is named by a hostname or any URL on it", () => {
   expect(parseSite("Example.com")).toBe("example.com");
   expect(parseSite(" https://mail.example.com/inbox?x=1 ")).toBe("mail.example.com");
   expect(parseSite("example.com/path")).toBe("example.com");
+  expect(parseSite("example.com.")).toBe("example.com");
   expect(parseSite("")).toBeUndefined();
   expect(parseSite("chrome://settings")).toBeUndefined();
   expect(parseSite("not a site")).toBeUndefined();
@@ -27,6 +28,8 @@ test("sites the user has not listed follow the default, which starts as ask", as
   expect(await policies.policy("https://example.com/")).toBe("allow");
   await policies.set("example.com", "block");
   expect(await policies.policy("https://www.example.com/")).toBe("block");
+  // A trailing dot names the same site.
+  expect(await policies.policy("https://example.com./")).toBe("block");
   await policies.remove("example.com");
   expect(await policies.list()).toEqual({});
 });

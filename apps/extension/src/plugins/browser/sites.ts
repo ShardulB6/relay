@@ -15,9 +15,12 @@ export const DEFAULT_POLICY_KEY = "defaultPolicy";
 export type SiteList = Record<string, SitePolicy>;
 export type DefaultPolicy = Exclude<SitePolicy, "block">;
 
-/** The site a URL is on: its hostname, e.g. "mail.google.com". */
+/**
+ * The site a URL is on: its hostname, e.g. "mail.google.com". A trailing dot ("bank.com.")
+ * names the same site, so it is dropped.
+ */
 export function siteOf(url: string): string {
-  return new URL(url).hostname;
+  return new URL(url).hostname.replace(/\.$/, "");
 }
 
 /**
@@ -29,7 +32,8 @@ export function parseSite(input: string): string | undefined {
   if (!text) return undefined;
   try {
     const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//.test(text) ? text : `https://${text}`);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.hostname : undefined;
+    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+    return url.hostname.replace(/\.$/, "") || undefined;
   } catch {
     return undefined;
   }

@@ -53,15 +53,25 @@ export default definePlugin({
       known.addFrom(prompt);
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab) return;
+      let site: string | undefined;
       try {
-        if (tab.url) known.add(siteOf(tab.url));
+        if (tab.url) site = siteOf(tab.url);
       } catch {
         // Not a URL with a site.
       }
+      if (site && tab.url && (await sites.policy(tab.url)) === "block") {
+        // Its title and URL can say who the user is.
+        return { context: "Active tab: a site the user has blocked Relay on." };
+      }
+      if (site) known.add(site);
       return { context: `Active tab: "${tab.title ?? ""}" at ${tab.url ?? "(unknown URL)"}` };
     });
 
-    // Stop debugging tabs once the agent is idle so the browser's debugging banner goes away.
-    relay.on("run_end", () => tabs.detachAll());
+    relay.on("run_end", () => {
+      // Sites named in earlier messages, or in other conversations, need approval again.
+      known.clear();
+      // Stop debugging tabs once the agent is idle so the browser's debugging banner goes away.
+      return tabs.detachAll();
+    });
   },
 });
