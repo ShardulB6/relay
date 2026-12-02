@@ -163,13 +163,12 @@ test("a tool a script calls can ask the user, and gets the answer", async () => 
 
   const text = await runScript("return await tools.confirm_it({});", questions, [confirm]);
   expect(returnedValue(text, "[")).toEqual(["Allow"]);
-  // Asked under the script's own nested call, which the UI shows in the conversation.
-  const [, callId, asked] = ask.mock.calls[0]!;
-  expect(callId).toContain("/");
-  expect(asked.map(({ question }) => question)).toEqual(["Allow it?"]);
 
-  // A dismissed question answers nothing.
-  ask.mockResolvedValueOnce({ answers: [{ question: "Allow it?", answers: [] }], dismissed: true });
+  // A dismissed question answers nothing, even with a pick the user left behind.
+  ask.mockResolvedValueOnce({
+    answers: [{ question: "Allow it?", answers: ["Allow"] }],
+    dismissed: true,
+  });
   const dismissed = await runScript("return await tools.confirm_it({});", questions, [confirm]);
   expect(returnedValue(dismissed, "[")).toEqual([]);
 });

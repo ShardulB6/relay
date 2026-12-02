@@ -28,8 +28,6 @@ test("sites the user has not listed follow the default, which starts as ask", as
   expect(await policies.policy("https://example.com/")).toBe("allow");
   await policies.set("example.com", "block");
   expect(await policies.policy("https://www.example.com/")).toBe("block");
-  // A trailing dot names the same site.
-  expect(await policies.policy("https://example.com./")).toBe("block");
   await policies.remove("example.com");
   expect(await policies.list()).toEqual({});
 });

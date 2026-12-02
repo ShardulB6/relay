@@ -270,6 +270,6 @@ test("match scopes and permission origins treat paths, wildcards, and ports corr
     "https://user@example.com/*",
     "https://*./*",
   ]) {
-    expect(() => validateMatches([pattern])).toThrow();
+    expect(() => validateMatches([pattern])).toThrow("Invalid");
   }
 });

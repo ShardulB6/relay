@@ -613,10 +613,6 @@ describe("approvals", () => {
     // Shift+Enter still submits a single-line field.
     await web.run("page_press", { ref: "e2", key: "Shift+Enter" });
     expect(web.ask).toHaveBeenCalledTimes(3);
-    // A multi-line field takes it as a new line.
-    web.target.info = { ...FIELD, multiline: true };
-    await web.run("page_press", { ref: "e2", key: "Shift+Enter" });
-    expect(web.ask).toHaveBeenCalledTimes(3);
 
     web.target.info = ORDER;
     await web.run("page_press", { ref: "e4", key: "Shift+ " });

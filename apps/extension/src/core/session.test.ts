@@ -546,23 +546,6 @@ describe("AgentSession", () => {
     });
   });
 
-  test("refuses documents that together are too long for the model", async () => {
-    const { session, respond, requests, send } = await setup();
-    respond([fauxText("unused")]);
-    const half = documentBudget(session.model) / 2 + 1;
-    const document = (name: string) => ({
-      name,
-      pages: 1,
-      text: "x".repeat(half),
-      file: pdf(name),
-    });
-
-    await send("Compare", [], [document("a.pdf"), document("b.pdf")]);
-
-    expect(session.error).toBe(DOCUMENTS_TOO_LONG);
-    expect(requests).toHaveLength(0);
-  });
-
   describe("ask_user", () => {
     const question: Question = {
       header: "Size",
@@ -690,24 +673,30 @@ describe("AgentSession", () => {
     expect(requests).toHaveLength(0);
   });
 
-  test("prompt reports whether the message was sent", async () => {
-    const { session, harness, respond } = await setup();
+  test("prompt reports whether the message was sent, and refuses documents too long together", async () => {
+    const { session, harness, respond, requests } = await setup();
     respond([fauxText("hello")]);
 
     expect(await session.prompt("hi")).toBe(true);
     await harness.waitForIdle(context);
     expect(session.error).toBeUndefined();
 
-    // More document text than the model can take: refused before anything is stored.
-    const text = "x".repeat(documentBudget(session.model) + 1);
-    const sent = await session.prompt(
-      "read this",
-      [],
-      [{ name: "long.pdf", pages: 1, text, file: pdf("long.pdf") }],
-    );
+    // Each document fits the model, but not both: refused before anything is stored or sent.
+    const half = documentBudget(session.model) / 2 + 1;
+    const document = (name: string) => ({
+      name,
+      pages: 1,
+      text: "x".repeat(half),
+      file: pdf(name),
+    });
+    const sent = await session.prompt("Compare", [], [document("a.pdf"), document("b.pdf")]);
 
     expect(sent).toBe(false);
     expect(session.error).toBe(DOCUMENTS_TOO_LONG);
+    expect(session.entries.filter((entry) => entry.kind === USER_ENTRY).map(typedText)).toEqual([
+      "hi",
+    ]);
+    expect(requests).toHaveLength(1);
   });
 
   test("context from a page cannot close its tag and pass for the user", async () => {
