@@ -14,6 +14,8 @@ import {
 } from "@/components/ui/attachment";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
+import { imageSrc } from "./images.ts";
+
 /** A `codemode` call as the transcript has it. */
 export interface CodemodeCallProps {
   args: unknown;
@@ -28,7 +30,7 @@ export interface CodemodeCallProps {
 /** A screenshot the script showed: a thumbnail that opens the full image. */
 function Screenshot({ image, title }: { image: ImageContent; title: string }) {
   const [open, setOpen] = useState(false);
-  const src = `data:${image.mimeType};base64,${image.data}`;
+  const src = imageSrc(image);
   return (
     <>
       <Attachment orientation="vertical" size="sm">

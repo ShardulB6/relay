@@ -31,6 +31,14 @@ test("rejects a wrong state, a provider error, or an unrelated URL", () => {
   expect(() => parseCallback("not a url", "s1")).toThrow("full callback URL");
 });
 
+test("a reused client may be left out of the callback", () => {
+  expect(parseCallback(`${CALLBACK}?code=abc&state=s1`, "s1", "client-9")).toEqual({
+    code: "abc",
+    clientId: "client-9",
+  });
+  expect(() => parseCallback(`${CALLBACK}?code=abc&state=s1`, "s1")).toThrow("issued client ID");
+});
+
 test("a ChatGPT sign-in is offered only the Codex models; an API key gets them all", () => {
   const models = [{ id: "gpt-4" }, { id: "gpt-6.1-sol" }, { id: "o3" }];
   const signIn = { type: "oauth" as const, access: "a", refresh: "r", expires: 0 };
@@ -38,14 +46,6 @@ test("a ChatGPT sign-in is offered only the Codex models; an API key gets them a
   expect(chatgptModels(models, signIn)).toEqual([{ id: "gpt-6.1-sol" }]);
   expect(chatgptModels(models, { type: "api_key", key: "sk-test" })).toEqual(models);
   expect(chatgptModels(models, undefined)).toEqual(models);
-});
-
-test("a reused client may be left out of the callback", () => {
-  expect(parseCallback(`${CALLBACK}?code=abc&state=s1`, "s1", "client-9")).toEqual({
-    code: "abc",
-    clientId: "client-9",
-  });
-  expect(() => parseCallback(`${CALLBACK}?code=abc&state=s1`, "s1")).toThrow("issued client ID");
 });
 
 const DEVICE = { getDeviceId: () => "6f1c2b9e-3a4d-4e5f-8a7b-1c2d3e4f5a6b" };

@@ -1,8 +1,8 @@
 import type { ToolOptions } from "../../core/plugin.ts";
 import { siteOf, type SitePolicies } from "./sites.ts";
 
-export const ALLOW = "Allow";
-export const DENY = "Don't allow";
+const ALLOW = "Allow";
+const DENY = "Don't allow";
 
 /** The error a tool fails with on a site the user blocked. */
 export function blockedError(site: string): Error {
@@ -14,6 +14,16 @@ export function blockedError(site: string): Error {
 /** Fail if the user blocked the site `url` is on. */
 export async function assertNotBlocked(sites: SitePolicies, url: string): Promise<void> {
   if ((await sites.policy(url)) === "block") throw blockedError(siteOf(url));
+}
+
+/** Whether the user blocked the site `url` is on; never for a URL that is on no site. */
+export async function isBlocked(sites: SitePolicies, url: string | undefined): Promise<boolean> {
+  if (!url) return false;
+  try {
+    return (await sites.policy(url)) === "block";
+  } catch {
+    return false;
+  }
 }
 
 /**

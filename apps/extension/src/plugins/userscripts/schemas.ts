@@ -4,7 +4,7 @@ import { RUN_AT } from "./protocol.ts";
 
 // The tools' schemas, kept out of protocol.ts so the service worker does not bundle pi-schema.
 
-export const RunAtSchema = oneOf(RUN_AT, {
+const RunAtSchema = oneOf(RUN_AT, {
   description: "When the script runs on a page load. Default: document_idle.",
 });
 

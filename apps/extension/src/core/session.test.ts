@@ -77,18 +77,24 @@ async function setup(plugins: RelayPlugin[] = [], storage = new MemoryStorage())
     await session.prompt(...args);
     await harness.waitForIdle(context);
   };
+  /** Another session on the same conversations, as when the side panel opens again. */
+  const reopen = async () => {
+    const reopened = new AgentSession({ attachments, harness, host, models, questions, store });
+    await reopened.start();
+    return reopened;
+  };
   return {
     session,
-    host,
     harness,
+    host,
     registry,
     models,
-    questions,
     store,
     notices,
     requests,
     respond,
     send,
+    reopen,
   };
 }
 
@@ -118,6 +124,39 @@ function withPlugin(setup: (relay: RelayAPI) => void): RelayPlugin {
 
 function pdf(name: string): File {
   return new File(["%PDF"], name, { type: "application/pdf" });
+}
+
+/** A plugin whose `read_file` tool reads the attached cv.pdf into `files`. */
+function fileReader() {
+  const files: (File | undefined)[] = [];
+  const plugin = withPlugin((relay) =>
+    relay.registerTool(
+      defineTool({
+        name: "read_file",
+        description: "Reads an attached file.",
+        parameters: obj({}),
+        execute: async (_args, { files: attached }) => {
+          files.push(await attached.get("cv.pdf"));
+        },
+      }),
+    ),
+  );
+  return { files, plugin };
+}
+
+/** The echo tool under another name. */
+const named = (name: string) => ({ ...echoTool, name });
+
+function toolNames(registry: ReturnType<typeof createRegistry>): string[] {
+  return registry
+    .snapshot()
+    .tools()
+    .map((registered) => registered.tool.name);
+}
+
+/** What the user typed in a user entry. */
+function typedText(entry: { data?: unknown }): string {
+  return (entry.data as { text: string }).text;
 }
 
 function lastToolResult(messages: readonly Message[]) {
@@ -231,10 +270,9 @@ describe("AgentSession", () => {
     respond([fauxText("ok")]);
 
     await send("hello");
-    // Events are delivered after their commit; give the stream a moment to drain.
-    await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(runs).toBe(1);
+    // Events are delivered after their commit.
+    await vi.waitFor(() => expect(runs).toBe(1));
   });
 
   test("notes how long the run worked, from the message to the answer", async () => {
@@ -322,7 +360,7 @@ describe("AgentSession", () => {
   });
 
   test("reset opens a new conversation, which the next start reopens", async () => {
-    const { session, harness, host, models, questions, store, respond, send } = await setup();
+    const { session, respond, send, reopen } = await setup();
     respond([fauxText("one")]);
     await send("first");
     const first = session.conversationId;
@@ -331,23 +369,19 @@ describe("AgentSession", () => {
     expect(session.conversationId).not.toBe(first);
     expect(session.entries).toHaveLength(0);
 
-    const reopened = new AgentSession({ attachments, harness, host, models, questions, store });
-    await reopened.start();
+    const reopened = await reopen();
     expect(reopened.conversationId).toBe(session.conversationId);
   });
 
   test("opens a long conversation at its newest messages and loads earlier ones", async () => {
-    const { session, harness, host, models, questions, store, respond, send } = await setup();
+    const { session, respond, send, reopen } = await setup();
     const messages = Array.from({ length: 40 }, (_, i) => `message ${i}`);
     respond(...messages.map((): Parameters<typeof fauxAssistantMessage> => [fauxText("ok")]));
     for (const message of messages) await send(message);
 
-    const reopened = new AgentSession({ attachments, harness, host, models, questions, store });
-    await reopened.start();
+    const reopened = await reopen();
     const typed = () =>
-      reopened.entries
-        .filter((entry) => entry.kind === USER_ENTRY)
-        .map((entry) => (entry.data as { text: string }).text);
+      reopened.entries.filter((entry) => entry.kind === USER_ENTRY).map(typedText);
     expect(reopened.hasEarlier).toBe(true);
     expect(typed().at(-1)).toBe("message 39");
     expect(typed()).not.toContain("message 0");
@@ -414,19 +448,7 @@ describe("AgentSession", () => {
   });
 
   test("keeps attached documents' files for the conversation's tools", async () => {
-    const files: (File | undefined)[] = [];
-    const plugin = withPlugin((relay) =>
-      relay.registerTool(
-        defineTool({
-          name: "read_file",
-          description: "Reads an attached file.",
-          parameters: obj({}),
-          execute: async (_args, { files: attached }) => {
-            files.push(await attached.get("cv.pdf"));
-          },
-        }),
-      ),
-    );
+    const { files, plugin } = fileReader();
     const { respond, send } = await setup([plugin]);
     respond([fauxToolCall("read_file", {}), { stopReason: "toolUse" }], [fauxText("read")]);
 
@@ -453,7 +475,7 @@ describe("AgentSession", () => {
     const texts = (session: AgentSession) =>
       session.entries.flatMap((entry) => {
         const message = entry.model?.[0];
-        if (entry.kind === USER_ENTRY) return [(entry.data as { text: string }).text];
+        if (entry.kind === USER_ENTRY) return [typedText(entry)];
         if (message?.role === "assistant") {
           return message.content.flatMap((block) => (block.type === "text" ? [block.text] : []));
         }
@@ -500,19 +522,7 @@ describe("AgentSession", () => {
     });
 
     test("keeps the files attached up to the answer, and not those attached after", async () => {
-      const files: (File | undefined)[] = [];
-      const plugin = withPlugin((relay) =>
-        relay.registerTool(
-          defineTool({
-            name: "read_file",
-            description: "Reads an attached file.",
-            parameters: obj({}),
-            execute: async (_args, { files: attached }) => {
-              files.push(await attached.get("cv.pdf"));
-            },
-          }),
-        ),
-      );
+      const { files, plugin } = fileReader();
       const { session, respond, send } = await setup([plugin]);
       respond(
         [fauxText("Got it")],
@@ -679,9 +689,7 @@ describe("AgentSession", () => {
     expect(session.entries).toHaveLength(0);
     expect(requests).toHaveLength(0);
   });
-});
 
-describe("a message that is not sent", () => {
   test("prompt reports whether the message was sent", async () => {
     const { session, harness, respond } = await setup();
     respond([fauxText("hello")]);
@@ -692,11 +700,10 @@ describe("a message that is not sent", () => {
 
     // More document text than the model can take: refused before anything is stored.
     const text = "x".repeat(documentBudget(session.model) + 1);
-    const file = new File(["%PDF"], "long.pdf", { type: "application/pdf" });
     const sent = await session.prompt(
       "read this",
       [],
-      [{ name: "long.pdf", pages: 1, text, file }],
+      [{ name: "long.pdf", pages: 1, text, file: pdf("long.pdf") }],
     );
 
     expect(sent).toBe(false);
@@ -713,137 +720,28 @@ describe("a message that is not sent", () => {
 
     await send("what is this?");
 
-    const user = requests[0]!.messages.findLast((message) => message.role === "user")!;
+    const user = lastUser(requests[0]!.messages);
     const text = typeof user.content === "string" ? user.content : JSON.stringify(user.content);
     expect(text.match(/<\/context>/g)).toHaveLength(1);
     expect(text).toMatch(/<\/context>\n\nwhat is this\?$/);
   });
-});
-
-describe("PluginHost", () => {
-  test("a plugin whose tools or prompt cannot be installed fails alone", async () => {
-    const { host, registry } = await setup();
-    const tool = (name: string) => ({ ...echoTool, name });
-    await host.load(
-      [
-        definePlugin({
-          id: "twice",
-          name: "Twice",
-          setup(relay) {
-            relay.registerTool(tool("same"));
-            relay.registerTool(tool("same"));
-          },
-        }),
-        definePlugin({
-          id: "camelCase",
-          name: "Camel case",
-          setup: (relay) => relay.registerPromptSection("Guidance."),
-        }),
-        definePlugin({
-          id: "twice",
-          name: "Same id",
-          setup: (relay) => relay.registerTool(tool("other")),
-        }),
-        definePlugin({
-          id: "after",
-          name: "After",
-          setup: (relay) => relay.registerTool(tool("after")),
-        }),
-      ],
-      [],
-    );
-    expect(host.plugins.map(({ plugin, error }) => [plugin.id, error])).toEqual([
-      ["twice", "Extension twice has two tools named same"],
-      ["camelCase", expect.stringContaining('Invalid plugin id "camelCase"')],
-      ["twice", 'Another plugin already has the id "twice".'],
-      ["after", undefined],
-    ]);
-    expect(
-      registry
-        .snapshot()
-        .tools()
-        .map((registered) => registered.tool.name),
-    ).toEqual(["ask_user", "after"]);
-  });
-
-  test("a plugin cannot take the name or tools of another extension", async () => {
-    const { host, registry } = await setup();
-    const tool = (name: string) => ({ ...echoTool, name });
-    const plugin = (id: string, toolName: string) =>
-      definePlugin({ id, name: id, setup: (relay) => relay.registerTool(tool(toolName)) });
-    await host.load(
-      [
-        plugin("relay", "core_tool"),
-        plugin("late", "late_plugin_tool"),
-        plugin("first", "shared"),
-        plugin("second", "shared"),
-        plugin("third", "late_tool"),
-      ],
-      [],
-    );
-    expect(host.plugins.map(({ plugin, error }) => [plugin.id, error])).toEqual([
-      ["relay", 'The plugin id "relay" is reserved.'],
-      ["late", 'The plugin id "late" is reserved.'],
-      ["first", undefined],
-      ["second", 'The tool name "shared" is taken by "first".'],
-      ["third", 'The tool name "late_tool" is taken by "late".'],
-    ]);
-    expect(
-      registry
-        .snapshot()
-        .installed()
-        .map((extension) => extension.name),
-    ).toEqual(["relay", "first"]);
-  });
-
-  test("skips disabled plugins and keeps nothing from a plugin whose setup throws", async () => {
-    const { host, registry } = await setup();
-    const tool = (name: string) => ({ ...echoTool, name });
-    await host.load(
-      [
-        definePlugin({ id: "off", name: "Off", setup: (relay) => relay.registerTool(tool("off")) }),
-        definePlugin({
-          id: "broken",
-          name: "Broken",
-          setup(relay) {
-            relay.registerTool(tool("broken"));
-            relay.registerSettingsPage(() => null);
-            throw new Error("bad setup");
-          },
-        }),
-        definePlugin({
-          id: "good",
-          name: "Good",
-          setup(relay) {
-            relay.registerTool(tool("good"));
-            relay.registerSettingsPage(() => null);
-          },
-        }),
-      ],
-      ["off"],
-    );
-
-    expect(
-      registry
-        .snapshot()
-        .tools()
-        .map((registered) => registered.tool.name),
-    ).toEqual(["ask_user", "good"]);
-    expect(
-      host.plugins.map(({ plugin, enabled, error, settings }) => [
-        plugin.id,
-        enabled,
-        error,
-        settings !== undefined,
-      ]),
-    ).toEqual([
-      ["off", false, undefined, false],
-      ["broken", true, "bad setup", false],
-      ["good", true, undefined, true],
-    ]);
-  });
 
   describe("history", () => {
+    type Env = Awaited<ReturnType<typeof setup>>;
+
+    /** Select a title model that answers with `reply`. */
+    async function titleModel(
+      models: Env["models"],
+      store: Env["store"],
+      reply: ReturnType<typeof fauxAssistantMessage>,
+    ) {
+      const titler = fauxProvider({ provider: "titler", models: [{ id: "small" }] });
+      models.setProvider(titler.provider);
+      titler.setResponses([reply]);
+      await store.set(updateSettingsAtom, { titleModel: { provider: "titler", id: "small" } });
+      return titler;
+    }
+
     test("lists conversations by last message, named after the first one", async () => {
       const { session, store, respond, send } = await setup();
       respond([fauxText("ok")], [fauxText("ok")], [fauxText("ok")]);
@@ -868,10 +766,11 @@ describe("PluginHost", () => {
 
     test("names a new conversation with the title model", async () => {
       const { store, models, respond, send } = await setup();
-      const titler = fauxProvider({ provider: "titler", models: [{ id: "small" }] });
-      models.setProvider(titler.provider);
-      titler.setResponses([fauxAssistantMessage(fauxText('"Lisbon trip plan."'))]);
-      await store.set(updateSettingsAtom, { titleModel: { provider: "titler", id: "small" } });
+      const titler = await titleModel(
+        models,
+        store,
+        fauxAssistantMessage(fauxText('"Lisbon trip plan."')),
+      );
       respond([fauxText("ok")]);
 
       await send("Plan a trip to Lisbon");
@@ -882,10 +781,11 @@ describe("PluginHost", () => {
 
     test("keeps the first message as the title when the title model fails", async () => {
       const { store, models, respond, send } = await setup();
-      const titler = fauxProvider({ provider: "titler", models: [{ id: "small" }] });
-      models.setProvider(titler.provider);
-      titler.setResponses([fauxAssistantMessage([], { stopReason: "error" })]);
-      await store.set(updateSettingsAtom, { titleModel: { provider: "titler", id: "small" } });
+      const titler = await titleModel(
+        models,
+        store,
+        fauxAssistantMessage([], { stopReason: "error" }),
+      );
       respond([fauxText("ok")]);
 
       await send("Plan a trip to Lisbon");
@@ -922,9 +822,10 @@ describe("PluginHost", () => {
       }
       const [a, b] = [...texts.keys()];
 
-      const shownText = () =>
-        (session.entries.find((entry) => entry.kind === USER_ENTRY)?.data as { text: string })
-          ?.text;
+      const shownText = () => {
+        const entry = session.entries.find((entry) => entry.kind === USER_ENTRY);
+        return entry && typedText(entry);
+      };
       const mismatches: (string | undefined)[] = [];
       const off = session.onChange.on(() => {
         if (shownText() !== texts.get(session.conversationId)) mismatches.push(shownText());
@@ -936,5 +837,120 @@ describe("PluginHost", () => {
       expect(session.conversationId).toBe(b);
       expect(shownText()).toBe("B");
     });
+  });
+});
+
+describe("PluginHost", () => {
+  test("a plugin whose tools or prompt cannot be installed fails alone", async () => {
+    const { host, registry } = await setup();
+    await host.load(
+      [
+        definePlugin({
+          id: "twice",
+          name: "Twice",
+          setup(relay) {
+            relay.registerTool(named("same"));
+            relay.registerTool(named("same"));
+          },
+        }),
+        definePlugin({
+          id: "camelCase",
+          name: "Camel case",
+          setup: (relay) => relay.registerPromptSection("Guidance."),
+        }),
+        definePlugin({
+          id: "twice",
+          name: "Same id",
+          setup: (relay) => relay.registerTool(named("other")),
+        }),
+        definePlugin({
+          id: "after",
+          name: "After",
+          setup: (relay) => relay.registerTool(named("after")),
+        }),
+      ],
+      [],
+    );
+    expect(host.plugins.map(({ plugin, error }) => [plugin.id, error])).toEqual([
+      ["twice", "Extension twice has two tools named same"],
+      ["camelCase", expect.stringContaining('Invalid plugin id "camelCase"')],
+      ["twice", 'Another plugin already has the id "twice".'],
+      ["after", undefined],
+    ]);
+    expect(toolNames(registry)).toEqual(["ask_user", "after"]);
+  });
+
+  test("a plugin cannot take the name or tools of another extension", async () => {
+    const { host, registry } = await setup();
+    const plugin = (id: string, toolName: string) =>
+      definePlugin({ id, name: id, setup: (relay) => relay.registerTool(named(toolName)) });
+    await host.load(
+      [
+        plugin("relay", "core_tool"),
+        plugin("late", "late_plugin_tool"),
+        plugin("first", "shared"),
+        plugin("second", "shared"),
+        plugin("third", "late_tool"),
+      ],
+      [],
+    );
+    expect(host.plugins.map(({ plugin, error }) => [plugin.id, error])).toEqual([
+      ["relay", 'The plugin id "relay" is reserved.'],
+      ["late", 'The plugin id "late" is reserved.'],
+      ["first", undefined],
+      ["second", 'The tool name "shared" is taken by "first".'],
+      ["third", 'The tool name "late_tool" is taken by "late".'],
+    ]);
+    expect(
+      registry
+        .snapshot()
+        .installed()
+        .map((extension) => extension.name),
+    ).toEqual(["relay", "first"]);
+  });
+
+  test("skips disabled plugins and keeps nothing from a plugin whose setup throws", async () => {
+    const { host, registry } = await setup();
+    await host.load(
+      [
+        definePlugin({
+          id: "off",
+          name: "Off",
+          setup: (relay) => relay.registerTool(named("off")),
+        }),
+        definePlugin({
+          id: "broken",
+          name: "Broken",
+          setup(relay) {
+            relay.registerTool(named("broken"));
+            relay.registerSettingsPage(() => null);
+            throw new Error("bad setup");
+          },
+        }),
+        definePlugin({
+          id: "good",
+          name: "Good",
+          setup(relay) {
+            relay.registerTool(named("good"));
+            relay.registerSettingsPage(() => null);
+          },
+        }),
+      ],
+      ["off"],
+    );
+
+    expect(toolNames(registry)).toEqual(["ask_user", "good"]);
+    expect(
+      host.plugins.map(({ plugin, enabled, error, settings }) => [
+        plugin.id,
+        enabled,
+        error,
+        settings !== undefined,
+      ]),
+    ).toEqual([
+      ["off", false, undefined, false],
+      ["broken", true, "bad setup", false],
+      ["good", true, undefined, true],
+    ]);
   });
 });

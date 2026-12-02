@@ -111,6 +111,11 @@ export function defineTool<P extends Schema>(tool: Tool<P>): Tool<P> {
   return tool;
 }
 
+/** A tool only scripts call, so one script can chain many of them. */
+export function scriptTool<P extends Schema>(tool: Omit<Tool<P>, "callers">): Tool<P> {
+  return defineTool({ ...tool, callers: ["scripts"] });
+}
+
 /**
  * A plugin's settings page, opened from its entry in the settings view. Rendered as a React
  * component, so it may use hooks.

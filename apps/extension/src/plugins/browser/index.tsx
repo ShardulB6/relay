@@ -1,10 +1,10 @@
 import { definePlugin } from "../../core/plugin.ts";
-import { KnownSites } from "./approval.ts";
+import { isBlocked, KnownSites } from "./approval.ts";
 import { LIFELINE_PORT } from "./background.ts";
 import { BROWSER_PROMPT } from "./prompt.ts";
 import { BrowserSettings } from "./settings.tsx";
 import { siteOf, SitePolicies } from "./sites.ts";
-import { AttachedTabs } from "./tabs.ts";
+import { activeTab, AttachedTabs } from "./tabs.ts";
 import { browserTools } from "./tools.ts";
 
 /**
@@ -51,19 +51,18 @@ export default definePlugin({
     relay.on("before_agent_start", async ({ prompt }) => {
       // Going to a site the user named, or the one they are on, is what they asked for.
       known.addFrom(prompt);
-      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const tab = await activeTab();
       if (!tab) return;
-      let site: string | undefined;
-      try {
-        if (tab.url) site = siteOf(tab.url);
-      } catch {
-        // Not a URL with a site.
-      }
-      if (site && tab.url && (await sites.policy(tab.url)) === "block") {
+      if (await isBlocked(sites, tab.url)) {
         // Its title and URL can say who the user is.
         return { context: "Active tab: a site the user has blocked Relay on." };
       }
-      if (site) known.add(site);
+      try {
+        const site = tab.url && siteOf(tab.url);
+        if (site) known.add(site);
+      } catch {
+        // Not a URL with a site.
+      }
       return { context: `Active tab: "${tab.title ?? ""}" at ${tab.url ?? "(unknown URL)"}` };
     });
 

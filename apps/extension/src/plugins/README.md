@@ -1,9 +1,9 @@
 # Relay plugins
 
-A plugin gives the agent tools. Each plugin is a folder here whose `index.ts` default-exports it,
-listed in `index.ts` next to this file. Plugins are bundled into the extension at build time;
-nothing is loaded at runtime. To add one, create its folder, add it to the list, rebuild
-(`vp build`, or keep `vp dev` running), and reload the extension. Plugins can be turned off in
+A plugin gives the agent tools. Each plugin is a folder here whose `index.ts` (or `index.tsx`)
+default-exports it, listed in `index.ts` next to this file. Plugins are bundled into the extension
+at build time; nothing is loaded at runtime. To add one, create its folder, add it to the list, rebuild
+(`pnpm build`, or keep `pnpm dev` running), and reload the extension. Plugins can be turned off in
 settings.
 
 ```ts
@@ -71,7 +71,8 @@ the error's message.
 
 The model mostly works by writing scripts for the core's `codemode` tool, which call tools as
 `await tools.<name>(args)`. A tool that is only useful in combination with others, like the
-browser's `page_click`, should be `callers: ["scripts"]`, so one script can chain many calls.
+browser's `page_click`, should be `callers: ["scripts"]`, so one script can chain many calls;
+`scriptTool` defines one.
 
 ## Settings
 

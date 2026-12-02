@@ -20,7 +20,7 @@ interface RegisteredState {
   scripts: Registration[];
 }
 
-export const USER_SCRIPTS_SETUP =
+const USER_SCRIPTS_SETUP =
   'Enable "Allow user scripts" in Relay’s extension details (chrome://extensions), then reload Relay.';
 
 export interface ManagerDependencies {

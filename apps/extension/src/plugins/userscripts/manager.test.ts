@@ -3,50 +3,34 @@ import { afterEach, expect, test, vi } from "vite-plus/test";
 import { chromeStore } from "../../core/storage.ts";
 import { UserScriptManager, permissionOrigins, siteMatch, validateMatches } from "./manager.ts";
 import {
-  SCRIPTS_KEY,
   USERSCRIPTS_MESSAGE,
-  type UserScript,
   type SaveUserScript,
   type UserScriptDetails,
+  type UserScriptsRequest,
   type UserScriptSummary,
 } from "./protocol.ts";
+import { fakeUserScripts, storedScripts as stored } from "./test-fakes.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
 const storage = chromeStore("plugin:userscripts");
-const stored = async () => (await storage.get<UserScript[]>(SCRIPTS_KEY)) ?? [];
 let pluginEnabled = true;
 /** A manager as the service worker would create it, e.g. after a restart. */
 const newManager = () => new UserScriptManager({ storage, enabled: async () => pluginEnabled });
 
+/** A request without the type every one of them has. */
+type Request = UserScriptsRequest extends infer R
+  ? R extends unknown
+    ? Omit<R, "type">
+    : never
+  : never;
+const request = (manager: UserScriptManager, request: Request) =>
+  manager.handle({ type: USERSCRIPTS_MESSAGE, ...request } as UserScriptsRequest);
+
 function harness() {
   pluginEnabled = true;
-  const registrations = new Map<string, chrome.userScripts.RegisteredUserScript>();
+  const { registrations, api } = fakeUserScripts();
   const origins = new Set<string>();
-  const api = {
-    getScripts: vi.fn(async () => structuredClone([...registrations.values()])),
-    register: vi.fn(async (scripts: chrome.userScripts.RegisteredUserScript[]) => {
-      for (const script of scripts) {
-        if (script.js?.some((source) => source.code === "invalid code")) {
-          throw new Error("Script parsing failed");
-        }
-        if (registrations.has(script.id)) throw new Error("Duplicate registration");
-        registrations.set(script.id, structuredClone(script));
-      }
-    }),
-    update: vi.fn(async (scripts: chrome.userScripts.RegisteredUserScript[]) => {
-      for (const script of scripts) {
-        if (script.js?.some((source) => source.code === "invalid code")) {
-          throw new Error("Script parsing failed");
-        }
-        if (!registrations.has(script.id)) throw new Error("Unknown registration");
-        registrations.set(script.id, structuredClone(script));
-      }
-    }),
-    unregister: vi.fn(async ({ ids }: { ids: string[] }) => {
-      for (const id of ids) registrations.delete(id);
-    }),
-  };
   const browser = {
     userScripts: api as typeof api | undefined,
     tabs: {
@@ -61,16 +45,12 @@ function harness() {
   };
   vi.stubGlobal("chrome", browser);
   const manager = newManager();
+  const send = (message: Request) => request(manager, message);
   const save = (script: SaveUserScript) =>
-    manager.handle({
-      type: USERSCRIPTS_MESSAGE,
-      method: "save",
-      script,
-    }) as Promise<UserScriptDetails>;
-  const list = () =>
-    manager.handle({ type: USERSCRIPTS_MESSAGE, method: "list" }) as Promise<UserScriptSummary[]>;
-  const sync = () => manager.handle({ type: USERSCRIPTS_MESSAGE, method: "sync" });
-  return { registrations, origins, api, browser, manager, save, list, sync };
+    send({ method: "save", script }) as Promise<UserScriptDetails>;
+  const list = () => send({ method: "list" }) as Promise<UserScriptSummary[]>;
+  const sync = () => send({ method: "sync" });
+  return { registrations, origins, api, browser, send, save, list, sync };
 }
 
 const input: SaveUserScript = {
@@ -114,15 +94,10 @@ test("registers scoped code in an isolated world once it has site access", async
 });
 
 test("updates a script by id while retaining its scope and disabled state", async () => {
-  const { save, origins, browser, manager, registrations } = harness();
+  const { save, origins, browser, send, registrations } = harness();
   origins.add("https://example.com/*");
   const first = await save({ ...input, runAt: "document_end" });
-  await manager.handle({
-    type: USERSCRIPTS_MESSAGE,
-    method: "setEnabled",
-    id: first.id,
-    enabled: false,
-  });
+  await send({ method: "setEnabled", id: first.id, enabled: false });
   browser.tabs.query.mockResolvedValue([{ url: "https://other.example/page" }]);
   const updated = await save({
     id: first.id,
@@ -139,12 +114,7 @@ test("updates a script by id while retaining its scope and disabled state", asyn
     registered: false,
   });
   expect(registrations.size).toBe(0);
-  await manager.handle({
-    type: USERSCRIPTS_MESSAGE,
-    method: "setEnabled",
-    id: first.id,
-    enabled: true,
-  });
+  await send({ method: "setEnabled", id: first.id, enabled: true });
   expect(registrations.get(first.id)?.js).toEqual([{ code: updated.code }]);
 });
 
@@ -172,13 +142,12 @@ test("saves when the userscript toggle is off and restores after it becomes avai
   await sync();
   expect(registrations.has(saved.id)).toBe(true);
   expect(await list()).toMatchObject([{ id: saved.id, registered: true, error: undefined }]);
+});
+
+test("reports userscripts as unavailable when Chrome refuses to list them", async () => {
+  const { api, send } = harness();
   api.getScripts.mockRejectedValueOnce(new Error("Access revoked"));
-  expect(
-    await newManager().handle({
-      type: USERSCRIPTS_MESSAGE,
-      method: "status",
-    }),
-  ).toMatchObject({ available: false });
+  expect(await send({ method: "status" })).toMatchObject({ available: false });
 });
 
 test("restores saved registrations after extension updates without restoring disabled scripts", async () => {
@@ -187,8 +156,7 @@ test("restores saved registrations after extension updates without restoring dis
   const enabled = await save(input);
   await save({ ...input, name: "Disabled", enabled: false });
   registrations.clear();
-  const restarted = newManager();
-  await restarted.handle({ type: USERSCRIPTS_MESSAGE, method: "sync" });
+  await request(newManager(), { method: "sync" });
   expect([...registrations.keys()]).toEqual([enabled.id]);
 });
 
@@ -223,18 +191,24 @@ test("changing scope to an ungranted site unregisters the previous version", asy
   expect(registrations.has(original.id)).toBe(false);
 });
 
-test("concurrent creates do not lose scripts and deletion removes persistence and registration", async () => {
-  const { save, origins, registrations, manager } = harness();
-  origins.add("https://example.com/*");
+test("concurrent creates do not lose scripts", async () => {
+  const { save } = harness();
   const [first, second] = await Promise.all([save(input), save({ ...input, name: "Second" })]);
-  expect(await stored()).toHaveLength(2);
-  await manager.handle({ type: USERSCRIPTS_MESSAGE, method: "remove", id: first.id });
+  expect((await stored()).map((script) => script.id).toSorted()).toEqual(
+    [first.id, second.id].toSorted(),
+  );
+});
+
+test("deletion removes a script's persistence and registration, and no other's", async () => {
+  const { save, origins, registrations, send } = harness();
+  origins.add("https://example.com/*");
+  const first = await save(input);
+  const second = await save({ ...input, name: "Second" });
+  await send({ method: "remove", id: first.id });
   expect(registrations.has(first.id)).toBe(false);
   expect(registrations.has(second.id)).toBe(true);
   expect(await stored()).toMatchObject([{ id: second.id }]);
-  await expect(
-    manager.handle({ type: USERSCRIPTS_MESSAGE, method: "get", id: first.id }),
-  ).rejects.toThrow("Unknown userscript");
+  await expect(send({ method: "get", id: first.id })).rejects.toThrow("Unknown userscript");
 });
 
 test("synchronization isolates parse failures and leaves other plugins' scripts alone", async () => {

@@ -17,7 +17,7 @@ import {
   MessageCircleQuestionIcon,
   RotateCwIcon,
 } from "lucide-react";
-import { Component, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { IconButton } from "@/components/icon-button";
 import { ToolOutput } from "@/components/tool-output";
@@ -49,27 +49,15 @@ import {
   type UserEntryData,
   type WorkedEntryData,
 } from "../core/session.ts";
+import { ErrorBoundary } from "./boundary.tsx";
 import { CodemodeCall } from "./codemode.tsx";
 import { formatDuration } from "./duration.ts";
+import { imageSrc } from "./images.ts";
 import { Markdown } from "./markdown.tsx";
 import { AskUserCall } from "./questions.tsx";
 
 function text(content: ToolResultMessage["content"]): string {
   return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-}
-
-/** Keeps a tool view that throws from taking the transcript down with it. */
-class RendererBoundary extends Component<{ children: ReactNode }, { error?: string }> {
-  state: { error?: string } = {};
-
-  static getDerivedStateFromError(error: unknown) {
-    return { error: String(error) };
-  }
-
-  render() {
-    if (this.state.error === undefined) return this.props.children;
-    return <ToolOutput>Renderer failed: {this.state.error}</ToolOutput>;
-  }
 }
 
 const STATUS_ICON = {
@@ -151,7 +139,9 @@ function ToolCallView({
         <ChevronRightIcon className="size-3.5! transition-transform group-data-panel-open/tool:rotate-90" />
       </CollapsibleTrigger>
       <CollapsibleContent className="mt-2 flex flex-col gap-2 border-l pl-3">
-        <RendererBoundary>{body}</RendererBoundary>
+        <ErrorBoundary fallback={(error) => <ToolOutput>Renderer failed: {error}</ToolOutput>}>
+          {body}
+        </ErrorBoundary>
       </CollapsibleContent>
     </Collapsible>
   );
@@ -295,7 +285,7 @@ function UserView({
             {images.map((image, index) => (
               <img
                 key={index}
-                src={`data:${image.mimeType};base64,${image.data}`}
+                src={imageSrc(image)}
                 alt={`Attached image ${index + 1}`}
                 className="max-h-40 max-w-[60%] rounded-xl border object-contain"
               />

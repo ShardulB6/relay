@@ -78,7 +78,7 @@ import {
 import { settingsAtom, updateSettingsAtom } from "../core/settings.ts";
 import { documentFiles, PDF_TYPE, prepareDocument } from "./documents.ts";
 import { HistoryView } from "./history.tsx";
-import { IMAGE_TYPES, imageFiles, prepareImage } from "./images.ts";
+import { IMAGE_TYPES, imageFiles, imageSrc, prepareImage } from "./images.ts";
 import { findModel, modelKey, ModelOptions, parseModelKey } from "./models.tsx";
 import { QuestionPanel, useQuestionFlow } from "./questions.tsx";
 import { LoginDialog, SettingsView, type LoginDialogState } from "./settings.tsx";
@@ -309,7 +309,7 @@ function Attachments({
             )}
           >
             <img
-              src={`data:${image.mimeType};base64,${image.data}`}
+              src={imageSrc(image)}
               alt={`Attached image ${index + 1}`}
               className="size-full object-cover"
             />
@@ -410,15 +410,9 @@ function Composer({
     ...documentFiles(transfer),
   ];
 
-  const onPaste = (event: ClipboardEvent) => {
-    const files = attachable(event.clipboardData);
-    if (files.length === 0) return;
-    event.preventDefault();
-    void attach(files);
-  };
-
-  const onDrop = (event: DragEvent) => {
-    const files = attachable(event.dataTransfer);
+  /** Attach what a paste or drop holds, leaving one without files to the message box. */
+  const attachFrom = (event: ClipboardEvent | DragEvent, transfer: DataTransfer | null) => {
+    const files = attachable(transfer);
     if (files.length === 0) return;
     event.preventDefault();
     void attach(files);
@@ -459,13 +453,14 @@ function Composer({
         onDragOver={(event) => {
           if (attachable(event.dataTransfer).length > 0) event.preventDefault();
         }}
-        onDrop={onDrop}
+        onDrop={(event) => attachFrom(event, event.dataTransfer)}
       >
         {/* The group dims itself when anything inside is disabled; an empty draft only
             disables Send, so keep the field looking live. */}
         <InputGroup className="has-disabled:bg-transparent has-disabled:opacity-100 dark:has-disabled:bg-input/30">
-          {asking ? <QuestionPanel flow={asking} /> : null}
-          {asking ? null : (
+          {asking ? (
+            <QuestionPanel flow={asking} />
+          ) : (
             <Attachments
               attached={attached}
               supportsImages={supportsImages}
@@ -493,7 +488,7 @@ function Composer({
               asking ? asking.write(event.target.value) : setDraft(event.target.value)
             }
             onKeyDown={onKeyDown}
-            onPaste={onPaste}
+            onPaste={(event) => attachFrom(event, event.clipboardData)}
           />
           <InputGroupAddon align="block-end">
             <ModelPicker app={app} available={available} />

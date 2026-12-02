@@ -26,6 +26,12 @@ export function tabInfo(tab: chrome.tabs.Tab): TabInfo {
   };
 }
 
+/** The tab the user is looking at. */
+export async function activeTab(): Promise<chrome.tabs.Tab | undefined> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab;
+}
+
 /**
  * Why Chrome detached the debugger from a tab Relay was controlling. Besides the tab closing, Chrome
  * detaches when a frame of another extension appears in the page, such as the popup a password

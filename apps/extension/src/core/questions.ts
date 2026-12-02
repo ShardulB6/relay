@@ -108,7 +108,7 @@ export class Questions {
 }
 
 /** The answers as the model reads them. */
-export function describeAnswers({ answers, dismissed }: AskUserDetails): string {
+function describeAnswers({ answers, dismissed }: AskUserDetails): string {
   if (dismissed) {
     return "The user dismissed the questions without answering. Carry on with your best judgement, or ask in your reply.";
   }

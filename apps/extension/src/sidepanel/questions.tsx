@@ -37,7 +37,6 @@ function answerOf(question: Question, picked: readonly string[], written: string
  * panel above it, and what the user types there is their own answer to the current question.
  */
 export interface QuestionFlow {
-  pending: PendingQuestions;
   question: Question;
   index: number;
   total: number;
@@ -80,7 +79,6 @@ export function useQuestionFlow(pending: PendingQuestions | undefined): Question
   };
 
   return {
-    pending,
     question,
     index,
     total: questions.length,
