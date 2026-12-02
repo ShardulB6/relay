@@ -696,6 +696,7 @@ describe("AgentSession", () => {
     expect(session.entries.filter((entry) => entry.kind === USER_ENTRY).map(typedText)).toEqual([
       "hi",
     ]);
+    expect(await attachments.names(session.conversationId)).toEqual([]);
     expect(requests).toHaveLength(1);
   });
 

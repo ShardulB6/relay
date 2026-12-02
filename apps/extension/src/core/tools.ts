@@ -69,13 +69,8 @@ export function toPiTool(tool: Tool, { attachments, questions }: ToolServices): 
       };
       // Keyed by this call, like the agent's own questions, so the UI shows it in this conversation.
       const ask = async (question: UserQuestion) => {
-        const { answers, dismissed } = await questions.ask(
-          api.conversationId,
-          api.callId,
-          [question],
-          signal,
-        );
-        return dismissed ? [] : (answers[0]?.answers ?? []);
+        const { answers } = await questions.ask(api.conversationId, api.callId, [question], signal);
+        return answers[0]?.answers ?? [];
       };
       const value = await abortable(tool.execute(args, { signal, files, ask }), signal);
       return { output: forModel(value), structuredOutput: (value ?? null) as JsonValue };
