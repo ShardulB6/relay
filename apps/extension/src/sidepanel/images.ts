@@ -3,6 +3,11 @@ import type { Api, ImageContent, Model, ModelImageResizeOptions } from "@earendi
 /** Formats every supported provider accepts; anything else is refused at the composer. */
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
+/** The image as a URL an <img> can show. */
+export function imageSrc(image: ImageContent): string {
+  return `data:${image.mimeType};base64,${image.data}`;
+}
+
 /** Used when the model declares no resize profile. Within every provider's documented limits. */
 const DEFAULT_RESIZE: Required<ModelImageResizeOptions> = {
   maxWidth: 2000,

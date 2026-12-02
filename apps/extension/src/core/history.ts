@@ -38,7 +38,7 @@ export function fallbackTitle(text: string): string {
 }
 
 /** The title in a model's reply, or `undefined` when it failed or wrote none. */
-export function titleFromReply(reply: AssistantMessage): string | undefined {
+function titleFromReply(reply: AssistantMessage): string | undefined {
   if (reply.stopReason === "error" || reply.stopReason === "aborted") return undefined;
   const text = reply.content
     .flatMap((block) => (block.type === "text" ? [block.text] : []))

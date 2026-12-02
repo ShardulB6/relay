@@ -141,7 +141,6 @@ export interface AttachedDocument {
   file: File;
 }
 
-/** The conversation the side panel shows; the root conversation until the user starts another. */
 /** The conversation the side panel showed last, to show again when it opens. */
 export const conversationItem = storage.defineItem<ConversationId>("local:relay:conversation");
 
@@ -179,7 +178,7 @@ function documentBlock({ name, text }: AttachedDocument): string {
  * user typed, and the images. Ambient context holds text from web pages (the active tab's title),
  * so like a document it cannot close its tag and pass for what the user typed.
  */
-export function userContent(
+function userContent(
   ambient: readonly string[],
   text: string,
   images: readonly ImageContent[],

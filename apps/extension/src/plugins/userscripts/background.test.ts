@@ -1,17 +1,14 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
 import { settingsItem } from "../../core/settings.ts";
-import { chromeStore } from "../../core/storage.ts";
-import { SCRIPTS_KEY, type UserScript, type UserScriptsRequest } from "./protocol.ts";
+import type { UserScriptsRequest } from "./protocol.ts";
+import { fakeUserScripts, storedScripts as stored } from "./test-fakes.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const stored = async () =>
-  (await chromeStore("plugin:userscripts").get<UserScript[]>(SCRIPTS_KEY)) ?? [];
-
 async function backgroundHarness() {
   vi.resetModules();
-  const registrations = new Map<string, chrome.userScripts.RegisteredUserScript>();
+  const { registrations, api } = fakeUserScripts();
   let listener: (
     request: UserScriptsRequest,
     sender: chrome.runtime.MessageSender,
@@ -35,18 +32,7 @@ async function backgroundHarness() {
           new Promise((resolve) => listener(request, sender, resolve)),
       ),
     },
-    userScripts: {
-      getScripts: vi.fn(async () => structuredClone([...registrations.values()])),
-      register: vi.fn(async (scripts: chrome.userScripts.RegisteredUserScript[]) => {
-        for (const script of scripts) registrations.set(script.id, structuredClone(script));
-      }),
-      update: vi.fn(async (scripts: chrome.userScripts.RegisteredUserScript[]) => {
-        for (const script of scripts) registrations.set(script.id, structuredClone(script));
-      }),
-      unregister: vi.fn(async ({ ids }: { ids: string[] }) => {
-        for (const id of ids) registrations.delete(id);
-      }),
-    },
+    userScripts: api,
     permissions: { contains: vi.fn(async () => true), onAdded: event(), onRemoved: event() },
     tabs: { query: vi.fn(async () => [{ url: "https://example.com/current-page" }]) },
   };

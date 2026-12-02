@@ -152,7 +152,7 @@ export class PluginHost {
   async beforeAgentStart(prompt: string): Promise<string[]> {
     const context: string[] = [];
     await this.#run("before_agent_start", { prompt }, (result) => {
-      if (result?.context) context.push(result.context);
+      if (result.context) context.push(result.context);
     });
     return context;
   }

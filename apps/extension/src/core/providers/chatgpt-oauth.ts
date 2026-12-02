@@ -45,7 +45,7 @@ async function pkce(): Promise<{ verifier: string; challenge: string }> {
 }
 
 /** An OAuth error response, with its `error` code (RFC 6749 §4.1.2.1 and §5.2). */
-export class OAuthError extends Error {
+class OAuthError extends Error {
   readonly code: string;
 
   constructor(code: string, message: string) {

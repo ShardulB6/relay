@@ -1,7 +1,7 @@
 import type { Api, AuthCheck, AuthEvent, AuthPrompt, AuthType, Model } from "@earendil-works/pi-ai";
 import { useAtomValue, useSetAtom } from "jotai";
 import { SettingsIcon } from "lucide-react";
-import { Component, useState, type ReactNode, type SubmitEvent } from "react";
+import { useState, type ReactNode, type SubmitEvent } from "react";
 
 import { PageHeader } from "@/components/page-header";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -47,6 +47,7 @@ import { clearHistoryOnReload, type RelayApp } from "../core/app.ts";
 import { errorMessage } from "../core/errors.ts";
 import type { RelayPlugin, SettingsPage } from "../core/plugin.ts";
 import { settingsAtom, updateSettingsAtom } from "../core/settings.ts";
+import { ErrorBoundary } from "./boundary.tsx";
 import { findModel, modelKey, ModelOptions, parseModelKey } from "./models.tsx";
 
 /** A provider login in progress, shown as a dialog. */
@@ -208,28 +209,6 @@ export function LoginDialog({ dialog }: { dialog: LoginDialogState | undefined }
   );
 }
 
-/** Keeps a plugin's settings page from taking the side panel down with it. */
-class PageBoundary extends Component<{ pluginId: string; children: ReactNode }> {
-  state: { error?: string } = {};
-
-  static getDerivedStateFromError(error: unknown) {
-    return { error: errorMessage(error) };
-  }
-
-  componentDidCatch(error: unknown) {
-    console.error(`[relay] settings of plugin "${this.props.pluginId}" failed`, error);
-  }
-
-  render() {
-    if (this.state.error === undefined) return this.props.children;
-    return (
-      <Alert variant="destructive">
-        <AlertDescription>This page failed to show: {this.state.error}</AlertDescription>
-      </Alert>
-    );
-  }
-}
-
 function PluginPageContent({ render }: { render: SettingsPage }) {
   return render();
 }
@@ -250,9 +229,18 @@ function PluginSettingsView({
     <div className="flex min-h-0 flex-1 flex-col">
       <PageHeader title={plugin.name} close={close} back={back} />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
-        <PageBoundary pluginId={plugin.id}>
+        <ErrorBoundary
+          onError={(error) =>
+            console.error(`[relay] settings of plugin "${plugin.id}" failed`, error)
+          }
+          fallback={(error) => (
+            <Alert variant="destructive">
+              <AlertDescription>This page failed to show: {error}</AlertDescription>
+            </Alert>
+          )}
+        >
           <PluginPageContent render={render} />
-        </PageBoundary>
+        </ErrorBoundary>
       </div>
     </div>
   );

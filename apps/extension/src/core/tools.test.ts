@@ -98,6 +98,11 @@ async function runScript(code: string, questions = new Questions(), extra: Tool[
   return result.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
+/** The JSON value a script returned, which the tool result's text ends with; it starts at `open`. */
+function returnedValue(text: string, open: "{" | "["): unknown {
+  return JSON.parse(text.slice(text.indexOf(open)));
+}
+
 test("scripts get a plugin tool's value and can catch what it throws", async () => {
   const text = await runScript(`
 const seen = {};
@@ -109,8 +114,7 @@ try {
 }
 return seen;`);
 
-  const returned = JSON.parse(text.slice(text.indexOf("{")));
-  expect(returned).toEqual({
+  expect(returnedValue(text, "{")).toEqual({
     text: "hello",
     object: { a: 1 },
     image: IMAGE,
@@ -158,7 +162,7 @@ test("a tool a script calls can ask the user, and gets the answer", async () => 
   });
 
   const text = await runScript("return await tools.confirm_it({});", questions, [confirm]);
-  expect(JSON.parse(text.slice(text.indexOf("[")))).toEqual(["Allow"]);
+  expect(returnedValue(text, "[")).toEqual(["Allow"]);
   // Asked under the script's own nested call, which the UI shows in the conversation.
   const [, callId, asked] = ask.mock.calls[0]!;
   expect(callId).toContain("/");
@@ -167,5 +171,5 @@ test("a tool a script calls can ask the user, and gets the answer", async () => 
   // A dismissed question answers nothing.
   ask.mockResolvedValueOnce({ answers: [{ question: "Allow it?", answers: [] }], dismissed: true });
   const dismissed = await runScript("return await tools.confirm_it({});", questions, [confirm]);
-  expect(JSON.parse(dismissed.slice(dismissed.indexOf("[")))).toEqual([]);
+  expect(returnedValue(dismissed, "[")).toEqual([]);
 });

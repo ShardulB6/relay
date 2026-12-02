@@ -40,6 +40,14 @@ const PLAIN: ElementInfo = {
 };
 /** A single-line text field. */
 const FIELD: ElementInfo = { ...PLAIN, label: "Name", editable: true };
+/** A button that submits an order. */
+const ORDER: ElementInfo = { ...PLAIN, label: "Place order", submits: true };
+
+/** The user attached `file`, and nothing else. */
+const attached = (file: File): AttachedFiles => ({
+  names: async () => [file.name],
+  get: async (name) => (name === file.name ? file : undefined),
+});
 
 const RELAY_PAGE = "chrome-extension://relay/sidepanel.html";
 
@@ -71,6 +79,11 @@ function harness(url: string, pageUrl = url, files = noFiles) {
   /** In-page functions get elements for the handles they are passed. */
   const unwrap = (args: unknown[]) =>
     args.map((arg) => (arg === handle ? target.element : arg instanceof Other ? arg.element : arg));
+  /** Runs an in-page function on `of`'s element, or reports its info to describeInPage. */
+  const evaluateOn = (of: { element: object; info: ElementInfo }) =>
+    vi.fn(async (fn: (el: never, ...args: never[]) => unknown, ...args: never[]) =>
+      fn === describeInPage ? of.info : fn(of.element as never, ...(unwrap(args) as never[])),
+    );
   /** Another element on the page. */
   class Other {
     element = { isConnected: true };
@@ -78,18 +91,12 @@ function harness(url: string, pageUrl = url, files = noFiles) {
     constructor(info: ElementInfo = PLAIN) {
       this.info = info;
     }
-    evaluate = vi.fn(async (fn: (el: never, ...args: never[]) => unknown, ...args: never[]) =>
-      fn === describeInPage ? this.info : fn(this.element as never, ...(unwrap(args) as never[])),
-    );
+    evaluate = evaluateOn(this);
     asElement = () => this;
     dispose = vi.fn();
   }
   const handle = {
-    evaluate: vi.fn(async (fn: (el: never, ...args: never[]) => unknown, ...args: never[]) =>
-      fn === describeInPage
-        ? target.info
-        : fn(target.element as never, ...(unwrap(args) as never[])),
-    ),
+    evaluate: evaluateOn(target),
     asLocator: () => locator,
     clickablePoint: vi.fn(async () => ({ x: 10, y: 20 })),
     click: vi.fn(),
@@ -334,11 +341,7 @@ test("page_press holds the modifiers of a key combination", async () => {
 
 test("page_upload puts an attached file into the page's upload field", async () => {
   const resume = new File(["%PDF-1.7"], "resume.pdf", { type: "application/pdf" });
-  const files: AttachedFiles = {
-    names: async () => ["resume.pdf"],
-    get: async (name) => (name === "resume.pdf" ? resume : undefined),
-  };
-  const web = harness("https://example.com/", undefined, files);
+  const web = harness("https://example.com/", undefined, attached(resume));
   // Approvals are tested on their own below.
   await web.sites.set("example.com", "allow");
   web.handle.evaluate.mockResolvedValue(undefined as never);
@@ -472,7 +475,7 @@ describe("approvals", () => {
 
   test("a click that submits waits for the user's approval", async () => {
     const web = harness("https://shop.example.com/cart");
-    web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    web.target.info = ORDER;
     await web.run("page_click", { ref: "e4" });
     expect(asked(web)).toEqual(["Allow Relay to click “Place order” on shop.example.com?"]);
     expect(web.mouse.click).toHaveBeenCalledOnce();
@@ -496,7 +499,7 @@ describe("approvals", () => {
 
   test("“Always allow” allows the site from then on", async () => {
     const web = harness("https://shop.example.com/cart");
-    web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    web.target.info = ORDER;
     web.ask.mockResolvedValueOnce(["Always allow on shop.example.com"]);
     await web.run("page_click", { ref: "e4" });
     await web.run("page_click", { ref: "e4" });
@@ -507,7 +510,7 @@ describe("approvals", () => {
 
   test("allowing every site asks for nothing, though a site may still ask or block", async () => {
     const web = harness("https://shop.example.com/cart");
-    web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    web.target.info = ORDER;
     await web.sites.setDefault("allow");
     await web.run("page_click", { ref: "e4" });
     expect(web.ask).not.toHaveBeenCalled();
@@ -519,7 +522,7 @@ describe("approvals", () => {
 
   test("nothing is done when the page changed while the user decided", async () => {
     const web = harness("https://shop.example.com/cart");
-    web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    web.target.info = ORDER;
     // A dialog opened over the button.
     web.ask.mockImplementationOnce(async () => {
       web.target.hit = new web.Other();
@@ -556,7 +559,7 @@ describe("approvals", () => {
     const web = harness("https://shop.example.com/cart");
     web.target.info = PLAIN;
     // Aimed at the checkout form, it lands on its "Place order" button.
-    const button = new web.Other({ ...PLAIN, label: "Place order", submits: true });
+    const button = new web.Other(ORDER);
     Object.assign(button.element, { parentNode: web.target.element });
     web.target.hit = button;
     await web.run("page_click", { selector: "form#checkout" });
@@ -615,7 +618,7 @@ describe("approvals", () => {
     await web.run("page_press", { ref: "e2", key: "Shift+Enter" });
     expect(web.ask).toHaveBeenCalledTimes(3);
 
-    web.target.info = { ...PLAIN, label: "Place order", submits: true };
+    web.target.info = ORDER;
     await web.run("page_press", { ref: "e4", key: "Shift+ " });
     await web.run("page_press", { ref: "e4", key: "Space" });
     await web.run("page_press", { ref: "e4", key: "Shift+Enter" });
@@ -685,8 +688,7 @@ describe("approvals", () => {
 
   test("uploads and the agent's own page JavaScript need approval", async () => {
     const resume = new File(["%PDF"], "resume.pdf", { type: "application/pdf" });
-    const files: AttachedFiles = { names: async () => ["resume.pdf"], get: async () => resume };
-    const web = harness("https://jobs.example.com/apply", undefined, files);
+    const web = harness("https://jobs.example.com/apply", undefined, attached(resume));
     const inPage = web.handle.evaluate.getMockImplementation()!;
     web.handle.evaluate.mockImplementation(async (fn, ...args) =>
       fn === uploadInPage ? undefined : inPage(fn, ...args),
@@ -695,7 +697,7 @@ describe("approvals", () => {
     await web.run("page_evaluate", { expression: "document.title" });
     expect(asked(web)).toEqual([
       "Allow Relay to upload “resume.pdf” on jobs.example.com?",
-      "Allow Relay to run its own JavaScript on jobs.example.com, which can read and change anything there?",
+      "Allow Relay to run its own JavaScript, which can read and change anything, on jobs.example.com?",
     ]);
 
     web.ask.mockResolvedValueOnce(["Don't allow"]);

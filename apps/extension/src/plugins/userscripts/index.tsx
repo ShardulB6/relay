@@ -1,6 +1,6 @@
-import { arr, bool, obj, str, type Schema } from "@earendil-works/pi-schema";
+import { arr, bool, obj, str } from "@earendil-works/pi-schema";
 
-import { definePlugin, defineTool, type Tool } from "../../core/plugin.ts";
+import { definePlugin, scriptTool } from "../../core/plugin.ts";
 import { userscripts } from "./client.ts";
 import { USERSCRIPTS_PROMPT } from "./prompt.ts";
 import {
@@ -11,11 +11,6 @@ import {
 } from "./schemas.ts";
 import { UserScriptsSettings } from "./settings.tsx";
 
-/** Userscript tools are called from scripts, next to the browser tools that inspect the page. */
-function scriptTool<P extends Schema>(tool: Omit<Tool<P>, "callers">): Tool<P> {
-  return defineTool({ ...tool, callers: ["scripts"] });
-}
-
 const Id = obj({ id: str() });
 
 export default definePlugin({
@@ -23,6 +18,7 @@ export default definePlugin({
   name: "Userscripts",
   description: "Lets the agent save scripts that customize the sites you visit.",
   setup(relay) {
+    // Called from scripts, next to the browser tools that inspect the page.
     const tools = [
       scriptTool({
         name: "userscripts_list",
