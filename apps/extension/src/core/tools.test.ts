@@ -20,11 +20,11 @@ import {
 } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
-import { expect, test, vi } from "vite-plus/test";
+import { expect, test } from "vite-plus/test";
 
 import { defineTool, type Tool } from "./plugin.ts";
 import { Attachments } from "./attachments.ts";
-import { Questions } from "./questions.ts";
+import { Questions, type PendingQuestions } from "./questions.ts";
 import { chromeStore } from "./storage.ts";
 import { toPiTool } from "./tools.ts";
 
@@ -35,9 +35,14 @@ const IMAGE = { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" };
 
 /**
  * Run `code` as the model's script, with a `value_of` tool and any `extra` ones, and return what
- * the model got back.
+ * the model got back. `answer` plays the user, for each question asked in the conversation.
  */
-async function runScript(code: string, questions = new Questions(), extra: Tool[] = []) {
+async function runScript(
+  code: string,
+  extra: Tool[] = [],
+  answer: (pending: PendingQuestions) => void = () => {},
+) {
+  const questions = new Questions();
   const values = {
     text: "hello",
     object: { a: 1 },
@@ -88,6 +93,11 @@ async function runScript(code: string, questions = new Questions(), extra: Tool[
   ]);
   const harness = await Harness.open(new MemoryStorage(), { models, registry }, context);
   const conversation = await harness.root(context);
+  // What the side panel shows: the questions waiting in this conversation.
+  questions.onChange.on(() => {
+    const pending = questions.pending(conversation.id);
+    if (pending) queueMicrotask(() => answer(pending));
+  });
   await conversation.configure({ model: { provider: "faux", modelId: "m" } }, context);
   await conversation.submit({ type: "input", content: "go" }, context);
   await harness.waitForIdle(context);
@@ -140,14 +150,7 @@ test("a tool's callers decide whether the model, scripts, or both may call it", 
   expect(tool().callers).toEqual(["model", "tools"]);
 });
 
-test("a tool a script calls can ask the user, and gets the answer", async () => {
-  const questions = new Questions();
-  const ask = vi
-    .spyOn(questions, "ask")
-    .mockImplementation(async (_conversation, _call, asked) => ({
-      answers: asked.map(({ question }) => ({ question, answers: ["Allow"] })),
-      dismissed: false,
-    }));
+test("a tool a script calls can ask the user in its conversation, and gets the answer", async () => {
   const confirm = defineTool({
     name: "confirm_it",
     description: "Asks the user.",
@@ -161,15 +164,22 @@ test("a tool a script calls can ask the user, and gets the answer", async () => 
       }),
   });
 
-  const text = await runScript("return await tools.confirm_it({});", questions, [confirm]);
-  expect(returnedValue(text, "[")).toEqual(["Allow"]);
-  // Asked under the script's own nested call, which the UI shows in the conversation.
-  const [, callId, asked] = ask.mock.calls[0]!;
-  expect(callId).toContain("/");
-  expect(asked.map(({ question }) => question)).toEqual(["Allow it?"]);
+  const callIds: string[] = [];
+  const text = await runScript(
+    "return [await tools.confirm_it({}), await tools.confirm_it({})];",
+    [confirm],
+    (pending) => {
+      callIds.push(pending.callId);
+      // The user allows the first, and dismisses the second.
+      if (callIds.length === 1) {
+        pending.answer([{ question: pending.questions[0]!.question, answers: ["Allow"] }]);
+      } else {
+        pending.dismiss();
+      }
+    },
+  );
 
-  // A dismissed question answers nothing.
-  ask.mockResolvedValueOnce({ answers: [{ question: "Allow it?", answers: [] }], dismissed: true });
-  const dismissed = await runScript("return await tools.confirm_it({});", questions, [confirm]);
-  expect(returnedValue(dismissed, "[")).toEqual([]);
+  expect(returnedValue(text, "[")).toEqual([["Allow"], []]);
+  // Each question is keyed by its own call, so the panel starts a fresh draft for the next one.
+  expect(new Set(callIds).size).toBe(2);
 });

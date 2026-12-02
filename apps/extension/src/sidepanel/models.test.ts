@@ -36,6 +36,7 @@ describe("legacyModels", () => {
       [
         ...legacyModels([
           { provider: "openai", id: "gpt-5.5" },
+          { provider: "openai-codex", id: "gpt-5.4" },
           { provider: "openrouter", id: "openai/gpt-5.4" },
           { provider: "openrouter", id: "openai/gpt-5.5" },
         ]),
