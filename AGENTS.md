@@ -13,8 +13,8 @@ runtime versions directly. Breaking changes are acceptable during this phase.
 
 Validate changes with `pnpm check`, `pnpm test`, and `pnpm build`.
 
-
 ## Testing Rules
+
 - Test observable behavior and real bug paths, not internal implementation details.
 - Every test must be able to fail if a key condition is flipped or the function returns the wrong value. If it would still pass, delete it.
 - Do not write tests that only verify mocks were called with the arguments passed in.
