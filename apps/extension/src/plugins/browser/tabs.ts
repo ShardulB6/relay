@@ -6,6 +6,96 @@ import {
   type Page,
 } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 
+import type { KeyValueStore } from "../../core/storage.ts";
+
+/** How many tabs Relay may have open at once, kept in the browser plugin's storage. */
+export const MAX_OPEN_TABS_KEY = "maxOpenTabs";
+export const DEFAULT_MAX_OPEN_TABS = 5;
+export const MAX_OPEN_TABS_ERROR = "Max open tabs must be a whole number of at least 1.";
+
+/**
+ * The tab limit the user entered: a whole number of at least 1, or undefined when invalid.
+ */
+export function parseMaxOpenTabs(input: string): number | undefined {
+  const text = input.trim();
+  if (!/^\d+$/.test(text)) return undefined;
+  const value = Number(text);
+  return Number.isSafeInteger(value) && value >= 1 ? value : undefined;
+}
+
+/** How many tabs Relay may have open at once. */
+export async function maxOpenTabs(storage: KeyValueStore): Promise<number> {
+  return (await storage.get<number>(MAX_OPEN_TABS_KEY)) ?? DEFAULT_MAX_OPEN_TABS;
+}
+
+/** Store how many tabs Relay may have open at once. */
+export async function setMaxOpenTabs(storage: KeyValueStore, limit: number): Promise<void> {
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error(MAX_OPEN_TABS_ERROR);
+  }
+  await storage.set(MAX_OPEN_TABS_KEY, limit);
+}
+
+/** A reserved slot for a tab `tabs_open` is about to create. */
+export interface TabSlot {
+  /** Promote the reservation once the tab is opened and ready. */
+  opened(tabId: number): void;
+  /** Release the reservation when opening failed before completing. */
+  release(): void;
+}
+
+function tabLimitError(limit: number, openIds: readonly number[]): Error {
+  const noun = limit === 1 ? "1 tab" : `${limit} tabs`;
+  const ids = openIds.length > 0 ? ` (open tabIds: ${openIds.join(", ")})` : "";
+  return new Error(
+    `Relay can only have ${noun} open at a time${ids}. Close a tab with tools.tabs_close({ tabId }) or reuse an existing tab with tools.page_goto({ url, tabId }).`,
+  );
+}
+
+/**
+ * Tracks tabs Relay opened with `tabs_open` during the side panel's lifetime and enforces the
+ * configured limit on how many it may have open at once. Slots free up when Relay or the user
+ * closes a tab.
+ */
+export class OpenedTabs {
+  #storage: KeyValueStore;
+  #open = new Set<number>();
+  #pending = 0;
+
+  constructor(storage: KeyValueStore) {
+    this.#storage = storage;
+    chrome.tabs.onRemoved.addListener((tabId) => {
+      this.#open.delete(tabId);
+    });
+  }
+
+  /**
+   * Reserve a slot for a new tab, failing when Relay already has the configured limit open (or
+   * being opened). Must be paired with exactly one call to `opened(tabId)` or `release()`.
+   */
+  async reserve(): Promise<TabSlot> {
+    const limit = await maxOpenTabs(this.#storage);
+    if (this.#open.size + this.#pending >= limit) {
+      throw tabLimitError(limit, [...this.#open]);
+    }
+    this.#pending++;
+    return {
+      opened: (tabId: number) => {
+        this.#pending--;
+        this.#open.add(tabId);
+      },
+      release: () => {
+        this.#pending--;
+      },
+    };
+  }
+
+  /** Record that `tabId` was closed, freeing its slot at once. */
+  closed(tabId: number): void {
+    this.#open.delete(tabId);
+  }
+}
+
 export const TabSchema = obj({
   id: int(),
   title: str(),
