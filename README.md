@@ -111,9 +111,10 @@ The tools themselves ask you, in the message box, before a script submits or sen
 uploads a file, runs its own JavaScript in a page, or goes to a site you didn't name in your
 message or weren't already on. They never type passwords, payment card details or one-time
 codes, and never click or type inside embedded frames such as card forms; the agent asks you to
-do those in the tab. The settings button next to the Browser scripting plugin sets Allow, Ask
-first or Block per site: on an allowed site Relay goes ahead without asking, and a blocked site
-cannot be read or controlled at all, nor its tabs' titles and addresses seen.
+do those in the tab. The settings button next to the Browser scripting plugin sets how many tabs
+Relay can open at once with `tabs_open` (5 by default) and Allow, Ask first or Block per site: on
+an allowed site Relay goes ahead without asking, and a blocked site cannot be read or controlled at
+all, nor its tabs' titles and addresses seen.
 
 ## Userscripts
 

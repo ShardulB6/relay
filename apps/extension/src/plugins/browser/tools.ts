@@ -28,11 +28,20 @@ import {
 } from "./approval.ts";
 import { siteOf, type SitePolicies } from "./sites.ts";
 import { resolveRefInPage, snapshotInPage } from "./snapshot.ts";
-import { activeTab, tabInfo, TabSchema, type AttachedTabs, type TabInfo } from "./tabs.ts";
+import {
+  activeTab,
+  tabInfo,
+  TabSchema,
+  type AttachedTabs,
+  type OpenedTabs,
+  type TabInfo,
+} from "./tabs.ts";
 
 /** What the browser tools work with. */
 export interface Browser {
   tabs: AttachedTabs;
+  /** Tabs Relay opened and the limit on how many it may have open at once. */
+  opened: OpenedTabs;
   /** The user's policy for each site. */
   sites: SitePolicies;
   /** Sites the user named, which scripts may go to without asking. */
@@ -606,7 +615,7 @@ async function assertTabNotBlocked(sites: SitePolicies, tabId: number): Promise<
 
 /** The tools scripts use to inspect and control the user's tabs. */
 export function browserTools(browser: Browser): Tool[] {
-  const { tabs, sites, known } = browser;
+  const { tabs, opened, sites, known } = browser;
   return [
     scriptTool({
       name: "tabs_list",
@@ -633,17 +642,31 @@ export function browserTools(browser: Browser): Tool[] {
       returns: TabSchema,
       execute: async ({ url, active = true }, { signal, ask }) => {
         assertControllable(url);
-        const current = await activeTab();
-        await approveNavigation(sites, known, ask, current?.url, url);
-        // A blank tab Chrome opens has an opaque origin, unlike one a Relay page opens, so this
-        // one is attached without the check that refuses about:blank.
-        const tab = await chrome.tabs.create({ url: "about:blank", active });
-        if (tab.id === undefined) throw new Error("Chrome did not return the new tab");
-        const page = await attach(tabs, tab.id, signal);
-        await page.goto(url, { signal });
-        // A redirect may have ended on a blocked site.
-        await assertNotBlocked(sites, page.url());
-        return tabInfo(await chrome.tabs.get(tab.id));
+        // Check before reserving a slot so a blocked site reports "blocked" rather than "limit reached".
+        await assertNotBlocked(sites, url);
+        const slot = await opened.reserve();
+        let createdId: number | undefined;
+        try {
+          const current = await activeTab();
+          await approveNavigation(sites, known, ask, current?.url, url);
+          signal.throwIfAborted();
+          // A blank tab Chrome opens has an opaque origin, unlike one a Relay page opens, so this
+          // one is attached without the check that refuses about:blank.
+          const tab = await chrome.tabs.create({ url: "about:blank", active });
+          if (tab.id === undefined) throw new Error("Chrome did not return the new tab");
+          createdId = tab.id;
+          const page = await attach(tabs, tab.id, signal);
+          await page.goto(url, { signal });
+          // A redirect may have ended on a blocked site.
+          await assertNotBlocked(sites, page.url());
+          const info = tabInfo(await chrome.tabs.get(tab.id));
+          slot.opened(tab.id);
+          return info;
+        } catch (error) {
+          slot.release();
+          if (createdId !== undefined) await chrome.tabs.remove(createdId).catch(() => {});
+          throw error;
+        }
       },
     }),
     scriptTool({
@@ -663,6 +686,7 @@ export function browserTools(browser: Browser): Tool[] {
       execute: async ({ tabId }) => {
         await assertTabNotBlocked(sites, tabId);
         await chrome.tabs.remove(tabId);
+        opened.closed(tabId);
       },
     }),
 

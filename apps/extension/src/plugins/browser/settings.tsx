@@ -32,6 +32,14 @@ import {
   type SiteList,
   type SitePolicy,
 } from "./sites.ts";
+import {
+  DEFAULT_MAX_OPEN_TABS,
+  MAX_OPEN_TABS_ERROR,
+  MAX_OPEN_TABS_KEY,
+  maxOpenTabs,
+  parseMaxOpenTabs,
+  setMaxOpenTabs,
+} from "./tabs.ts";
 
 const POLICY_LABELS: Record<SitePolicy, string> = {
   ask: "Ask first",
@@ -71,29 +79,60 @@ export function BrowserSettings({ storage }: { storage: KeyValueStore }) {
   const [policies] = useState(() => new SitePolicies(storage));
   const [sites, setSites] = useState<SiteList>({});
   const [fallback, setFallback] = useState<DefaultPolicy>("ask");
+  const [maxTabs, setMaxTabsState] = useState(DEFAULT_MAX_OPEN_TABS);
+  const [maxTabsDraft, setMaxTabsDraft] = useState(String(DEFAULT_MAX_OPEN_TABS));
   const [draft, setDraft] = useState("");
   const [draftPolicy, setDraftPolicy] = useState<SitePolicy>("block");
   const [error, setError] = useState<string>();
 
-  const refresh = useCallback(async () => {
+  const refreshPolicies = useCallback(async () => {
     setSites(await policies.list());
     setFallback(await policies.defaultPolicy());
   }, [policies]);
 
+  const refreshMaxTabs = useCallback(async () => {
+    const limit = await maxOpenTabs(storage);
+    setMaxTabsState(limit);
+    setMaxTabsDraft(String(limit));
+  }, [storage]);
+
   useEffect(() => {
-    void refresh();
+    void refreshPolicies();
+    void refreshMaxTabs();
     const unwatch = [
-      storage.watch(SITES_KEY, () => void refresh()),
-      storage.watch(DEFAULT_POLICY_KEY, () => void refresh()),
+      storage.watch(SITES_KEY, () => void refreshPolicies()),
+      storage.watch(DEFAULT_POLICY_KEY, () => void refreshPolicies()),
+      storage.watch(MAX_OPEN_TABS_KEY, () => void refreshMaxTabs()),
     ];
     return () => unwatch.forEach((off) => off());
-  }, [refresh, storage]);
+  }, [refreshMaxTabs, refreshPolicies, storage]);
 
   const run = (action: () => Promise<void>) =>
     void action().then(
       () => setError(undefined),
       (cause: unknown) => setError(errorMessage(cause)),
     );
+
+  const changeMaxTabs = (value: string) => {
+    setMaxTabsDraft(value);
+    if (error === MAX_OPEN_TABS_ERROR) setError(undefined);
+  };
+
+  const commitMaxTabs = () => {
+    if (!maxTabsDraft.trim()) {
+      setMaxTabsDraft(String(maxTabs));
+      if (error === MAX_OPEN_TABS_ERROR) setError(undefined);
+      return;
+    }
+    const parsed = parseMaxOpenTabs(maxTabsDraft);
+    if (parsed === undefined) {
+      setError(MAX_OPEN_TABS_ERROR);
+      return;
+    }
+    setMaxTabsDraft(String(parsed));
+    if (parsed !== maxTabs) run(() => setMaxOpenTabs(storage, parsed));
+    else if (error === MAX_OPEN_TABS_ERROR) setError(undefined);
+  };
 
   const add = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -123,6 +162,28 @@ export function BrowserSettings({ storage }: { storage: KeyValueStore }) {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
+
+      <Field orientation="horizontal">
+        <FieldContent>
+          <FieldLabel htmlFor="browser-max-tabs">Max open tabs</FieldLabel>
+          <FieldDescription>How many tabs Relay can have open at once.</FieldDescription>
+        </FieldContent>
+        <Input
+          id="browser-max-tabs"
+          type="number"
+          min={1}
+          step={1}
+          inputMode="numeric"
+          value={maxTabsDraft}
+          aria-invalid={error === MAX_OPEN_TABS_ERROR}
+          className="w-20 tabular-nums"
+          onChange={(event) => changeMaxTabs(event.target.value)}
+          onBlur={commitMaxTabs}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") commitMaxTabs();
+          }}
+        />
+      </Field>
 
       <Field orientation="horizontal">
         <FieldContent>

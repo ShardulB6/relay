@@ -4,7 +4,7 @@ import { LIFELINE_PORT } from "./background.ts";
 import { BROWSER_PROMPT } from "./prompt.ts";
 import { BrowserSettings } from "./settings.tsx";
 import { siteOf, SitePolicies } from "./sites.ts";
-import { activeTab, AttachedTabs } from "./tabs.ts";
+import { activeTab, AttachedTabs, OpenedTabs } from "./tabs.ts";
 import { browserTools } from "./tools.ts";
 
 /**
@@ -42,9 +42,10 @@ export default definePlugin({
     });
     window.addEventListener("pagehide", () => tabs.detachAll());
 
+    const opened = new OpenedTabs(relay.storage);
     const sites = new SitePolicies(relay.storage);
     const known = new KnownSites();
-    for (const tool of browserTools({ tabs, sites, known })) relay.registerTool(tool);
+    for (const tool of browserTools({ tabs, opened, sites, known })) relay.registerTool(tool);
     relay.registerPromptSection(BROWSER_PROMPT);
     relay.registerSettingsPage(() => <BrowserSettings storage={relay.storage} />);
 

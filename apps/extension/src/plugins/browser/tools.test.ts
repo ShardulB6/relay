@@ -10,7 +10,7 @@ import {
   type ElementInfo,
 } from "./approval.ts";
 import { SitePolicies } from "./sites.ts";
-import { AttachedTabs, detachedError } from "./tabs.ts";
+import { AttachedTabs, detachedError, OpenedTabs, setMaxOpenTabs } from "./tabs.ts";
 import { browserTools, uploadInPage } from "./tools.ts";
 
 const { connectTab } = vi.hoisted(() => ({ connectTab: vi.fn() }));
@@ -129,19 +129,34 @@ function harness(url: string, pageUrl = url, files = noFiles) {
   const attach = vi.fn<(tabId: number, signal: AbortSignal) => Promise<unknown>>(async () => page);
   const lost = new AbortController();
   const tabs = { page: attach, lost: () => lost.signal } as unknown as AttachedTabs;
+  let nextTabId = 2;
+  const removedListeners: ((tabId: number) => void)[] = [];
   vi.stubGlobal("chrome", {
     tabs: {
-      get: vi.fn(async () => ({ id: 1, url })),
-      create: vi.fn(async () => ({ id: 2 })),
+      get: vi.fn(async (id: number) => ({ id, url })),
+      create: vi.fn(async () => ({ id: nextTabId++ })),
+      remove: vi.fn(async () => {}),
       query: vi.fn(async () => [{ id: 1, url }]),
+      onRemoved: {
+        addListener: vi.fn((listener: (tabId: number) => void) => {
+          removedListeners.push(listener);
+        }),
+      },
     },
   });
-  const sites = new SitePolicies(pluginStore("browser"));
+  const storage = pluginStore("browser");
+  const opened = new OpenedTabs(storage);
+  const sites = new SitePolicies(storage);
   const known = new KnownSites();
   const ask = vi.fn(allowAll);
-  const tools = new Map(browserTools({ tabs, sites, known }).map((tool) => [tool.name, tool]));
+  const tools = new Map(
+    browserTools({ tabs, opened, sites, known }).map((tool) => [tool.name, tool]),
+  );
   const run = (name: string, args: unknown) =>
     tools.get(name)!.execute(args as never, { signal: new AbortController().signal, files, ask });
+  const removeTab = (tabId: number) => {
+    for (const listener of removedListeners) listener(tabId);
+  };
   return {
     run,
     page,
@@ -155,9 +170,12 @@ function harness(url: string, pageUrl = url, files = noFiles) {
     mouse,
     attach,
     lost,
+    storage,
+    opened,
     sites,
     known,
     ask,
+    removeTab,
   };
 }
 
@@ -204,11 +222,16 @@ test("a tool stopped before it attached does not attach after Stop detached ever
   let showTab!: (tab: Partial<chrome.tabs.Tab>) => void;
   vi.stubGlobal("chrome", {
     debugger: { onDetach: { addListener: vi.fn() } },
-    tabs: { get: vi.fn(() => new Promise((resolve) => (showTab = resolve))) },
+    tabs: {
+      get: vi.fn(() => new Promise((resolve) => (showTab = resolve))),
+      onRemoved: { addListener: vi.fn() },
+    },
   });
+  const storage = pluginStore("browser");
   const tabs = new AttachedTabs();
-  const sites = new SitePolicies(pluginStore("browser"));
-  const evaluate = browserTools({ tabs, sites, known: new KnownSites() }).find(
+  const opened = new OpenedTabs(storage);
+  const sites = new SitePolicies(storage);
+  const evaluate = browserTools({ tabs, opened, sites, known: new KnownSites() }).find(
     (tool) => tool.name === "page_evaluate",
   )!;
   const stop = new AbortController();
@@ -866,5 +889,100 @@ describe("describeInPage", () => {
     expect(describeInPage(element("input", { name: "cvv" })).secret).toBe("payment");
     expect(describeInPage(element("input", { autocomplete: "one-time-code" })).secret).toBe("code");
     expect(describeInPage(element("input", { name: "email" })).secret).toBeUndefined();
+  });
+});
+
+describe("open tab limit", () => {
+  test("limits Relay to 5 open tabs by default before asking for approval", async () => {
+    const web = harness("https://example.com/");
+    for (let i = 0; i < 5; i++) {
+      await web.run("tabs_open", { url: `https://example.com/${i}` });
+    }
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(5);
+
+    await expect(web.run("tabs_open", { url: "https://other.test/" })).rejects.toThrow(
+      "Relay can only have 5 tabs open at a time (open tabIds: 2, 3, 4, 5, 6)",
+    );
+    expect(web.ask).not.toHaveBeenCalled();
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(5);
+  });
+
+  test("closing a tab with tabs_close or externally frees its slot", async () => {
+    const web = harness("https://example.com/");
+    await setMaxOpenTabs(web.storage, 2);
+    await web.run("tabs_open", { url: "https://example.com/1" });
+    await web.run("tabs_open", { url: "https://example.com/2" });
+
+    await web.run("tabs_close", { tabId: 2 });
+    await web.run("tabs_open", { url: "https://example.com/3" });
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(3);
+
+    web.removeTab(3);
+    await web.run("tabs_open", { url: "https://example.com/4" });
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(4);
+  });
+
+  test("respects a user-configured limit and picks up changes immediately", async () => {
+    const web = harness("https://example.com/");
+    await setMaxOpenTabs(web.storage, 2);
+    await web.run("tabs_open", { url: "https://example.com/a" });
+    await web.run("tabs_open", { url: "https://example.com/b" });
+    await expect(web.run("tabs_open", { url: "https://example.com/c" })).rejects.toThrow(
+      "Relay can only have 2 tabs open at a time",
+    );
+
+    await setMaxOpenTabs(web.storage, 3);
+    await web.run("tabs_open", { url: "https://example.com/c" });
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(3);
+  });
+
+  test("concurrent tabs_open calls cannot exceed the limit", async () => {
+    const web = harness("https://example.com/");
+    await setMaxOpenTabs(web.storage, 2);
+
+    const results = await Promise.allSettled([
+      web.run("tabs_open", { url: "https://example.com/1" }),
+      web.run("tabs_open", { url: "https://example.com/2" }),
+      web.run("tabs_open", { url: "https://example.com/3" }),
+      web.run("tabs_open", { url: "https://example.com/4" }),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    expect(results.filter((r) => r.status === "rejected")).toHaveLength(2);
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(2);
+  });
+
+  test("a failed tabs_open releases its slot and closes any tab it created", async () => {
+    const web = harness("https://example.com/");
+    await setMaxOpenTabs(web.storage, 1);
+
+    // Denied before tab creation: slot released, nothing removed.
+    web.ask.mockResolvedValueOnce(["Don't allow"]);
+    await expect(web.run("tabs_open", { url: "https://other.test/" })).rejects.toThrow(
+      "did not allow",
+    );
+    expect(chrome.tabs.remove).not.toHaveBeenCalled();
+
+    // Redirect to a blocked site after tab creation: closes the created tab and frees the slot.
+    await web.sites.set("bank.example", "block");
+    web.page.goto.mockImplementationOnce(async () => {
+      web.page.url = () => "https://bank.example/login";
+      return null;
+    });
+    await expect(web.run("tabs_open", { url: "https://example.com/redirect" })).rejects.toThrow(
+      "blocked Relay on bank.example",
+    );
+    expect(chrome.tabs.remove).toHaveBeenCalledWith(2);
+
+    // Failure during navigation after tab creation: closes the created tab and frees the slot.
+    web.page.url = () => "https://example.com/";
+    web.page.goto.mockRejectedValueOnce(new Error("net::ERR_FAILED"));
+    await expect(web.run("tabs_open", { url: "https://example.com/broken" })).rejects.toThrow(
+      "net::ERR_FAILED",
+    );
+    expect(chrome.tabs.remove).toHaveBeenCalledWith(3);
+
+    // With all failed attempts cleaned up, the single slot is still available.
+    await web.run("tabs_open", { url: "https://example.com/ok" });
+    expect(chrome.tabs.create).toHaveBeenCalledTimes(3);
   });
 });
