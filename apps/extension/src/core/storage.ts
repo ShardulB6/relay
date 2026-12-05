@@ -12,6 +12,11 @@ export interface KeyValueStore {
   watch<T>(key: string, callback: (value: T | undefined) => void): () => void;
 }
 
+/** A plugin's storage, shared by its side-panel and background halves. */
+export function pluginStore(pluginId: string): KeyValueStore {
+  return chromeStore(`plugin:${pluginId}`);
+}
+
 /** A namespaced view of the extension's local storage. */
 export function chromeStore(namespace: string): KeyValueStore {
   const prefix = `${namespace}:`;

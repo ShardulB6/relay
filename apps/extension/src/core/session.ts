@@ -66,7 +66,7 @@ export const IMAGES_UNSUPPORTED =
 export const DOCUMENTS_TOO_LONG =
   "The attached documents are too long for the selected model. Remove some or pick a model with a larger context.";
 
-/** Used when the model declares no context window. */
+/** Used when no model is selected. */
 const DEFAULT_CONTEXT_TOKENS = 128_000;
 /** A rough count of characters per token. */
 const CHARS_PER_TOKEN = 4;
@@ -182,7 +182,7 @@ function userContent(
   ambient: readonly string[],
   text: string,
   images: readonly ImageContent[],
-  documents: readonly AttachedDocument[] = [],
+  documents: readonly AttachedDocument[],
 ): UserMessage["content"] {
   const parts = [
     `<context>\n${contained(ambient.join("\n"), "context")}\n</context>`,

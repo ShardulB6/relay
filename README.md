@@ -44,7 +44,7 @@ pnpm build        # builds the extension into apps/extension/dist
 1. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and select
    `apps/extension/dist`.
 2. Click the Relay toolbar button to open the side panel.
-3. Open **Settings** and connect a provider. Then pick a model below the message box and start asking.
+3. Open **Settings** and connect a provider. Then pick a model in the message box and start asking.
    With a model that accepts images, paste, drop or attach PNG, JPEG, GIF or WebP files to
    send them along with your message. Large images are downscaled before sending. PDFs can be
    attached with any model: their text is read in the browser and sent with the message, so
@@ -68,9 +68,8 @@ one build at a time, so run `pnpm dev` in one worktree at a time.
 | `pnpm check` | Format, lint and type-check (`vp check`).                                    |
 | `pnpm test`  | Unit tests (`vp test`).                                                      |
 
-GitHub Actions runs CI on pull requests and pushes to `main`. Feature branch pushes
-are checked through their pull request, so they do not trigger a second CI run.
-It checks formatting, lint and types, runs unit tests, and builds the extension.
+GitHub Actions runs CI on pull requests and pushes to `main`: it checks formatting, lint and
+types, runs unit tests, and builds the extension.
 
 To publish a release, set the new `version` in `apps/extension/package.json` (the extension
 manifest uses it) and merge that to `main`. Then open **Actions → Release → Run workflow**. It
@@ -88,10 +87,7 @@ Credentials are stored in the extension's local storage, per browser profile.
 | OpenAI     | API key, or **Sign in with ChatGPT** to use a ChatGPT subscription (Codex models only). |
 | OpenRouter | API key.                                                                                |
 
-Relay calls both directly from the side panel.
-
-Providers are part of the core, not plugins: Relay registers pi-ai's factories for the ones it
-supports.
+Relay calls both directly from the side panel, through pi-ai's provider factories.
 
 ## How browser control works
 
@@ -127,8 +123,8 @@ even with the side panel closed. Scripts run in Chrome's isolated `USER_SCRIPT` 
 Relay's own access, and only on HTTP(S) sites.
 
 In settings, the settings button next to the Userscripts plugin opens a page listing every saved
-script, where it runs and whether it is running, and lets you edit, disable or delete it. A script runs only once you allow its site there; Relay asks
-for no site access at install. Chrome also requires **Allow User Scripts** to be on in Relay's
+script, where it runs and whether it is running, and lets you edit, disable or delete it. A
+script runs only once you allow its site there; Relay asks for no site access at install. Chrome also requires **Allow User Scripts** to be on in Relay's
 details on `chrome://extensions`. Until both are done the agent can still save scripts, and tells
 you they are not running yet.
 
@@ -137,10 +133,9 @@ you they are not running yet.
 Relay acts in your real browser with your logged-in sessions. Treat it like handing someone your
 keyboard:
 
-- The browser tools ask before submitting, sending, uploading, running page JavaScript or going
-  to a new site, unless you allowed the site. Deciding what submits is a heuristic over the
-  element (a form's submit button, or a label such as "Send" or "Pay"), so a page can still hide
-  a consequential action behind an ordinary-looking control; block sites you never want touched.
+- Deciding what submits, and so needs approval, is a heuristic over the element (a form's submit
+  button, or a label such as "Send" or "Pay"), so a page can still hide a consequential action
+  behind an ordinary-looking control; block sites you never want touched.
 - Going to a site you named needs no approval, and neither do redirects from it, so a link
   through an open redirect on such a site can reach another site unasked. A redirect that ends on
   a blocked site is still refused.

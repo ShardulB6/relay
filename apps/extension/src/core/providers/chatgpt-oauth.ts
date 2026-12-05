@@ -25,7 +25,6 @@ const EXPIRY_MARGIN_MS = 3 * 60 * 1000;
  * sign-ins reuse this one. It is not a secret and is kept after disconnecting.
  */
 export const issuedClientItem = storage.defineItem<string>("local:relay:chatgptClientId");
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function base64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))
@@ -203,9 +202,8 @@ export function chatgptOAuth(): OAuthAuth {
 
     async login(interaction, options) {
       const deviceId = options?.getDeviceId?.();
-      if (!deviceId || !UUID_PATTERN.test(deviceId)) {
+      if (!deviceId)
         throw new Error("Sign in with ChatGPT requires a device ID for this installation");
-      }
       const { verifier, challenge } = await pkce();
       const state = randomValue();
       const reused = (await issuedClientItem.getValue()) ?? undefined;
@@ -214,7 +212,7 @@ export function chatgptOAuth(): OAuthAuth {
       url.search = new URLSearchParams({
         client_id: reused ?? DYNAMIC_CLIENT_ID,
         agent_name_hint: AGENT_NAME_HINT,
-        ext_agent_host_id: `urn:uuid:${deviceId.toLowerCase()}`,
+        ext_agent_host_id: `urn:uuid:${deviceId}`,
         response_type: "code",
         redirect_uri: REDIRECT_URI,
         resource: RESOURCE,
@@ -286,10 +284,7 @@ export function chatgptOAuth(): OAuthAuth {
     },
 
     async refresh(credential, signal) {
-      const clientId = credential.clientId;
-      if (typeof clientId !== "string" || !clientId.trim()) {
-        throw new Error("The stored ChatGPT credential has no client ID; sign in again");
-      }
+      const clientId = credential.clientId as string;
       const token = await requestToken(
         {
           grant_type: "refresh_token",

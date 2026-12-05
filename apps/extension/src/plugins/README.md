@@ -62,7 +62,6 @@ the error's message.
 - `ask({ header, question, options })` shows the question with the same controls as the agent's
   own questions and resolves to the labels the user picked, or to what they typed instead; it is
   empty when they dismissed the question. The browser plugin uses it to approve risky actions.
-
 - A string reaches the model as text, an image block (`{ type: "image", data, mimeType }`) as an
   image, and any other value as JSON.
 - `callers` says who may call the tool: `"model"` directly, `"scripts"` the model writes, or both
@@ -98,8 +97,9 @@ A handler that throws is reported to the user and does not stop the others.
 ## Background
 
 Work that must happen while the side panel is closed goes in a `background.ts` next to
-`index.ts`, listed in `background.ts` next to this file. It runs in the extension's service worker each time the worker starts, whether or not
-the plugin is enabled, so check `relay.enabled()` before acting. Add `chrome.*` listeners
+`index.ts`, listed in `background.ts` next to this file. It runs in the extension's service worker
+each time the worker starts, whether or not the plugin is enabled, so check `relay.enabled()`
+before acting. Add `chrome.*` listeners
 synchronously inside `setup`, so the event that woke the worker reaches them.
 
 ```ts

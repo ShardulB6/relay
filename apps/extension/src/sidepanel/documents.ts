@@ -17,9 +17,6 @@ export async function prepareDocument(
   file: File,
   model: Model<Api> | undefined,
 ): Promise<AttachedDocument> {
-  if (file.type !== PDF_TYPE) {
-    throw new Error(`Unsupported file type: ${file.type || "unknown"}. Attach a PDF or an image.`);
-  }
   const task = getDocument({
     data: new Uint8Array(await file.arrayBuffer()),
     // Bundled by the build (see vite.config.ts); fonts with predefined encodings need them.
@@ -57,9 +54,4 @@ export async function prepareDocument(
   } finally {
     await task.destroy();
   }
-}
-
-/** PDF files from a paste or drop, in the order they were given. */
-export function documentFiles(transfer: DataTransfer | null): File[] {
-  return [...(transfer?.files ?? [])].filter((file) => file.type === PDF_TYPE);
 }

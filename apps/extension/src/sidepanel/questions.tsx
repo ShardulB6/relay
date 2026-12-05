@@ -201,8 +201,13 @@ export function QuestionPanel({ flow }: { flow: QuestionFlow }) {
 }
 
 /** An `ask_user` call in the transcript: each question with the answer the user gave. */
-export function AskUserCall({ args, details }: { args: unknown; details: unknown }) {
-  const { questions = [] } = (args ?? {}) as { questions?: Question[] };
+export function AskUserCall({
+  questions,
+  details,
+}: {
+  questions: readonly Question[];
+  details: unknown;
+}) {
   const answered = details as AskUserDetails | undefined;
   return (
     <dl className="flex flex-col gap-2 text-sm">

@@ -106,17 +106,13 @@ export async function approveNavigation(
   to: string,
 ): Promise<void> {
   const site = siteOf(to);
-  let sameSite = false;
-  try {
-    sameSite = from !== undefined && siteOf(from) === site;
-  } catch {
-    // `from` is not a URL with a site, such as a blank tab.
-  }
+  // A tab that has not loaded anything yet has an empty URL.
+  const sameSite = !!from && siteOf(from) === site;
   if (sameSite || known.has(site)) return assertNotBlocked(sites, to);
   await approve(sites, ask, { url: to, header: "New site", action: `open ${clip(to, 120)}` });
 }
 
-export function clip(text: string, max: number): string {
+function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 

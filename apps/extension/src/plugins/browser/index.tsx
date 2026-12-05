@@ -57,12 +57,8 @@ export default definePlugin({
         // Its title and URL can say who the user is.
         return { context: "Active tab: a site the user has blocked Relay on." };
       }
-      try {
-        const site = tab.url && siteOf(tab.url);
-        if (site) known.add(site);
-      } catch {
-        // Not a URL with a site.
-      }
+      const site = tab.url && siteOf(tab.url);
+      if (site) known.add(site);
       return { context: `Active tab: "${tab.title ?? ""}" at ${tab.url ?? "(unknown URL)"}` };
     });
 

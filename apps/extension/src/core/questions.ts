@@ -59,7 +59,7 @@ export class Questions {
   readonly onChange = new Emitter();
   #pending: PendingQuestions[] = [];
 
-  /** Questions still waiting for an answer, oldest first. */
+  /** The conversation's oldest questions still waiting for an answer. */
   pending(conversationId: ConversationId): PendingQuestions | undefined {
     return this.#pending.find((pending) => pending.conversationId === conversationId);
   }
