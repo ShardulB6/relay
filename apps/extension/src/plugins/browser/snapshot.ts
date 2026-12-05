@@ -1,4 +1,4 @@
-export interface SnapshotOptions {
+interface SnapshotOptions {
   /** CSS selector that scopes the snapshot. Default: the whole document. */
   within?: string;
   /** List only interactive elements, without page text. */
@@ -89,13 +89,8 @@ export function snapshotInPage(options: SnapshotOptions): string {
     if (text) push(clip(text, 300));
   };
 
-  const visible = (el: Element) => {
-    if (typeof el.checkVisibility === "function") {
-      return el.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true });
-    }
-    const style = getComputedStyle(el);
-    return style.display !== "none" && style.visibility !== "hidden";
-  };
+  const visible = (el: Element) =>
+    el.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true });
 
   const roleOf = (el: Element): string | null => {
     const explicit = el.getAttribute("role");

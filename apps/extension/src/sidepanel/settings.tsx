@@ -59,7 +59,7 @@ export interface LoginDialogState {
   cancel: () => void;
 }
 
-export interface SettingsActions {
+interface SettingsActions {
   login: (providerId: string, type: AuthType) => void;
   logout: (providerId: string) => void;
   close: () => void;
@@ -158,7 +158,7 @@ function AuthPromptView({
           id="auth-prompt"
           name="value"
           type={prompt.type === "secret" ? "password" : "text"}
-          placeholder={prompt.placeholder ?? ""}
+          placeholder={prompt.placeholder}
           autoComplete="off"
           spellCheck={false}
           required

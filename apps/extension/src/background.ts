@@ -1,5 +1,5 @@
 import { settingsItem, type Settings } from "./core/settings.ts";
-import { chromeStore } from "./core/storage.ts";
+import { pluginStore } from "./core/storage.ts";
 import { backgroundPlugins } from "./plugins/background.ts";
 
 // The agent lives in the side panel; the service worker opens it and runs plugins' background
@@ -16,7 +16,7 @@ for (const plugin of backgroundPlugins) {
         void settingsItem.watch((next, previous) => {
           if (isEnabled(next) !== isEnabled(previous)) callback(isEnabled(next));
         }),
-      storage: chromeStore(`plugin:${plugin.id}`),
+      storage: pluginStore(plugin.id),
     });
   } catch (error) {
     console.error(`[relay] background of plugin "${plugin.id}" failed to load`, error);

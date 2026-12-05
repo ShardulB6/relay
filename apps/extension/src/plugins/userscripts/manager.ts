@@ -1,7 +1,6 @@
 import { errorMessage } from "../../core/errors.ts";
 import type { KeyValueStore } from "../../core/storage.ts";
 import {
-  RUN_AT,
   SCRIPTS_KEY,
   type SaveUserScript,
   type UserScript,
@@ -31,12 +30,9 @@ export interface ManagerDependencies {
 }
 
 /** Only HTTP(S) match patterns are accepted; `<all_urls>` and other schemes are rejected. */
-export function validateMatches(value: unknown): string[] {
-  if (!Array.isArray(value) || value.length === 0) {
-    throw new Error("Provide at least one HTTP(S) match pattern.");
-  }
+export function validateMatches(value: readonly string[]): string[] {
+  if (value.length === 0) throw new Error("Provide at least one HTTP(S) match pattern.");
   for (const pattern of value) {
-    if (typeof pattern !== "string") throw new Error("Match patterns must be strings.");
     const match = /^(https?|\*):\/\/([^/]+)(\/.*)$/.exec(pattern);
     if (!match) throw new Error(`Invalid HTTP(S) match pattern: ${pattern}`);
     const host = match[2]!;
@@ -48,7 +44,7 @@ export function validateMatches(value: unknown): string[] {
       throw new Error(`Invalid match-pattern host: ${host}`);
     }
   }
-  return [...new Set(value as string[])];
+  return [...new Set(value)];
 }
 
 export function siteMatch(url: string): string {
@@ -179,21 +175,8 @@ export class UserScriptManager {
   }
 
   async #save(input: SaveUserScript): Promise<UserScriptDetails> {
-    if (!input || typeof input.name !== "string" || !input.name.trim()) {
-      throw new Error("A userscript needs a name.");
-    }
-    if (typeof input.code !== "string" || !input.code.trim()) {
-      throw new Error("A userscript needs JavaScript code.");
-    }
-    if (input.description !== undefined && typeof input.description !== "string") {
-      throw new Error("The description must be a string.");
-    }
-    if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
-      throw new Error("enabled must be a boolean.");
-    }
-    if (input.runAt !== undefined && !RUN_AT.includes(input.runAt)) {
-      throw new Error("runAt must be document_start, document_end, or document_idle.");
-    }
+    if (!input.name.trim()) throw new Error("A userscript needs a name.");
+    if (!input.code.trim()) throw new Error("A userscript needs JavaScript code.");
     const scripts = await this.#scripts();
     const previous = input.id === undefined ? undefined : scripts.find((s) => s.id === input.id);
     if (input.id !== undefined && !previous) throw new Error(`Unknown userscript: ${input.id}`);
@@ -252,10 +235,8 @@ export class UserScriptManager {
         return this.#details(await this.#find(request.id), await this.#registered());
       case "save":
         return this.#save(request.script);
-      case "setEnabled": {
-        if (typeof request.enabled !== "boolean") throw new Error("enabled must be a boolean.");
+      case "setEnabled":
         return this.#save({ ...(await this.#find(request.id)), enabled: request.enabled });
-      }
       case "remove": {
         const scripts = await this.#scripts();
         if (!scripts.some((script) => script.id === request.id)) {
@@ -272,8 +253,6 @@ export class UserScriptManager {
           message: "Reload affected tabs to clear changes already applied.",
         };
       }
-      default:
-        throw new Error("Unknown userscript method.");
     }
   }
 }

@@ -1,13 +1,13 @@
 import { vi } from "vite-plus/test";
 
-import { chromeStore } from "../../core/storage.ts";
+import { pluginStore } from "../../core/storage.ts";
 import { SCRIPTS_KEY, type UserScript } from "./protocol.ts";
 
 type Registered = chrome.userScripts.RegisteredUserScript;
 
 /** The scripts in the plugin's storage. */
 export const storedScripts = async () =>
-  (await chromeStore("plugin:userscripts").get<UserScript[]>(SCRIPTS_KEY)) ?? [];
+  (await pluginStore("userscripts").get<UserScript[]>(SCRIPTS_KEY)) ?? [];
 
 /**
  * Chrome's userScripts API over `registrations`. Like Chrome, it refuses code that does not

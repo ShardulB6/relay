@@ -3,7 +3,6 @@ packages:
 allowBuilds:
   "@google/genai": false
   esbuild: false
-  msgpackr-extract: false
   protobufjs: false
 catalog:
   typescript: ~6.0.2
@@ -21,5 +20,3 @@ patchedDependencies:
 peerDependencyRules:
   allowAny:
     - vite
-  allowedVersions:
-    vite: "*"

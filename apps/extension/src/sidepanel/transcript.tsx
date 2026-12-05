@@ -50,15 +50,11 @@ import {
   type WorkedEntryData,
 } from "../core/session.ts";
 import { ErrorBoundary } from "./boundary.tsx";
-import { CodemodeCall } from "./codemode.tsx";
+import { CodemodeCall, textOf } from "./codemode.tsx";
 import { formatDuration } from "./duration.ts";
 import { imageSrc } from "./images.ts";
 import { Markdown } from "./markdown.tsx";
 import { AskUserCall } from "./questions.tsx";
-
-function text(content: ToolResultMessage["content"]): string {
-  return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-}
 
 const STATUS_ICON = {
   running: <Spinner />,
@@ -94,31 +90,26 @@ function ToolCallView({
   let label: ReactNode = isScript ? "Run script" : call.name;
   let body: ReactNode;
   if (isQuestion) {
-    const { questions = [] } = (call.arguments ?? {}) as { questions?: Question[] };
+    const { questions = [] } = call.arguments as { questions?: Question[] };
     label = isRunning
       ? "Waiting for your answer"
       : questions.length === 1
         ? `Asked: ${questions[0]!.header}`
         : `Asked ${questions.length} questions`;
     body = isError ? (
-      <ToolOutput>{text(result!.content)}</ToolOutput>
+      <ToolOutput>{textOf(result!.content)}</ToolOutput>
     ) : (
-      <AskUserCall args={call.arguments} details={result?.details} />
+      <AskUserCall questions={questions} details={result?.details} />
     );
   } else if (isScript) {
     body = (
-      <CodemodeCall
-        args={call.arguments}
-        result={result && { content: result.content, details: result.details }}
-        output={slot?.output}
-        nested={nested}
-      />
+      <CodemodeCall args={call.arguments} result={result} output={slot?.output} nested={nested} />
     );
   } else {
-    const output = result ? text(result.content) : slot?.output;
+    const output = result ? textOf(result.content) : slot?.output;
     body = (
       <>
-        <ToolOutput>{JSON.stringify(call.arguments ?? {}, null, 2)}</ToolOutput>
+        <ToolOutput>{JSON.stringify(call.arguments, null, 2)}</ToolOutput>
         {output ? <ToolOutput>{output}</ToolOutput> : null}
       </>
     );
@@ -317,7 +308,7 @@ function userView(entry: EntryRecord, message: UserMessage): ReactNode {
   const { content } = message;
   return (
     <UserView
-      text={typeof content === "string" ? content : text(content)}
+      text={typeof content === "string" ? content : textOf(content)}
       images={images(content)}
     />
   );

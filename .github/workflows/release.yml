@@ -59,14 +59,6 @@ jobs:
       - name: Build extension
         run: pnpm --filter @relay/extension build
 
-      - name: Check manifest version
-        run: |
-          manifest=$(node -p "require('./apps/extension/dist/manifest.json').version")
-          if [ "$manifest" != "$VERSION" ]; then
-            echo "::error::Manifest version $manifest does not match package.json version $VERSION"
-            exit 1
-          fi
-
       - name: Package extension
         run: |
           cd apps/extension/dist

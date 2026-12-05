@@ -22,7 +22,6 @@ import {
   XIcon,
 } from "lucide-react";
 import {
-  useCallback,
   useEffect,
   useReducer,
   useRef,
@@ -76,9 +75,9 @@ import {
   type AttachedDocument,
 } from "../core/session.ts";
 import { settingsAtom, updateSettingsAtom } from "../core/settings.ts";
-import { documentFiles, PDF_TYPE, prepareDocument } from "./documents.ts";
+import { PDF_TYPE, prepareDocument } from "./documents.ts";
 import { HistoryView } from "./history.tsx";
-import { IMAGE_TYPES, imageFiles, imageSrc, prepareImage } from "./images.ts";
+import { IMAGE_TYPES, imageSrc, prepareImage } from "./images.ts";
 import { findModel, modelKey, ModelOptions, parseModelKey } from "./models.tsx";
 import { QuestionPanel, useQuestionFlow } from "./questions.tsx";
 import { LoginDialog, SettingsView, type LoginDialogState } from "./settings.tsx";
@@ -238,8 +237,18 @@ interface Attached {
 
 const NOTHING_ATTACHED: Attached = { images: [], documents: [], reading: [] };
 
-const REMOVE_BUTTON =
-  "absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-background/80 text-foreground opacity-0 shadow-sm backdrop-blur-sm transition-opacity group-hover/tile:opacity-100 hover:bg-background focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
+function RemoveButton({ label, onRemove }: { label: string; onRemove: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onRemove}
+      className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-background/80 text-foreground opacity-0 shadow-sm backdrop-blur-sm transition-opacity group-hover/tile:opacity-100 hover:bg-background focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      <XIcon className="size-3" />
+    </button>
+  );
+}
 
 /** Pending images and documents, shown as tiles along the top of the message box. */
 function Attachments({
@@ -285,19 +294,15 @@ function Attachments({
                 PDF · {document.pages} {document.pages === 1 ? "page" : "pages"}
               </span>
             </span>
-            <button
-              type="button"
-              aria-label={`Remove ${document.name}`}
-              onClick={() =>
+            <RemoveButton
+              label={`Remove ${document.name}`}
+              onRemove={() =>
                 setAttached((current) => ({
                   ...current,
                   documents: current.documents.filter((_, i) => i !== index),
                 }))
               }
-              className={REMOVE_BUTTON}
-            >
-              <XIcon className="size-3" />
-            </button>
+            />
           </div>
         ))}
         {images.map((image, index) => (
@@ -313,19 +318,15 @@ function Attachments({
               alt={`Attached image ${index + 1}`}
               className="size-full object-cover"
             />
-            <button
-              type="button"
-              aria-label={`Remove image ${index + 1}`}
-              onClick={() =>
+            <RemoveButton
+              label={`Remove image ${index + 1}`}
+              onRemove={() =>
                 setAttached((current) => ({
                   ...current,
                   images: current.images.filter((_, i) => i !== index),
                 }))
               }
-              className={REMOVE_BUTTON}
-            >
-              <XIcon className="size-3" />
-            </button>
+            />
           </div>
         ))}
       </div>
@@ -405,10 +406,10 @@ function Composer({
   };
 
   /** The images and PDFs in a paste or drop. */
-  const attachable = (transfer: DataTransfer | null) => [
-    ...imageFiles(transfer),
-    ...documentFiles(transfer),
-  ];
+  const attachable = (transfer: DataTransfer | null) =>
+    [...(transfer?.files ?? [])].filter(
+      (file) => file.type === PDF_TYPE || file.type.startsWith("image/"),
+    );
 
   /** Attach what a paste or drop holds, leaving one without files to the message box. */
   const attachFrom = (event: ClipboardEvent | DragEvent, transfer: DataTransfer | null) => {
@@ -636,76 +637,73 @@ export function App({ app }: { app: RelayApp }) {
     return () => subscriptions.forEach((off) => off());
   }, [app]);
 
-  const login = useCallback(
-    async (providerId: string, type: AuthType) => {
-      const { models, session, store, ui, deviceId } = app;
-      const provider = models.getProvider(providerId);
-      const abort = new AbortController();
-      const update = (patch: Partial<LoginDialogState>) =>
-        setDialog((current) => current && { ...current, ...patch });
-      setDialog({
-        title: `Connect ${provider?.name ?? providerId}`,
-        events: [],
-        cancel: () => {
-          abort.abort();
-          setDialog(undefined);
-        },
-      });
-
-      try {
-        await models.login(
-          providerId,
-          type,
-          {
-            signal: abort.signal,
-            notify: (event) => {
-              if (event.type === "auth_url") void chrome.tabs.create({ url: event.url });
-              setDialog((current) => current && { ...current, events: [...current.events, event] });
-            },
-            prompt: (prompt) =>
-              new Promise<string>((resolve, reject) => {
-                const cancelled = () => reject(new Error("Login cancelled"));
-                abort.signal.addEventListener("abort", cancelled, { once: true });
-                // The flow can retract a prompt, e.g. when the browser redirect arrives first.
-                prompt.signal?.addEventListener(
-                  "abort",
-                  () => {
-                    update({ prompt: undefined });
-                    cancelled();
-                  },
-                  { once: true },
-                );
-                update({
-                  prompt: {
-                    prompt,
-                    submit: (value) => {
-                      update({ prompt: undefined });
-                      resolve(value);
-                    },
-                  },
-                });
-              }),
-          },
-          { getDeviceId: () => deviceId },
-        );
+  const login = async (providerId: string, type: AuthType) => {
+    const { models, session, store, ui, deviceId } = app;
+    const provider = models.getProvider(providerId);
+    const abort = new AbortController();
+    const update = (patch: Partial<LoginDialogState>) =>
+      setDialog((current) => current && { ...current, ...patch });
+    setDialog({
+      title: `Connect ${provider?.name ?? providerId}`,
+      events: [],
+      cancel: () => {
+        abort.abort();
         setDialog(undefined);
-        ui.notify(`${provider?.name ?? providerId} connected`);
-        if (!session.model) {
-          const model = preferredModel(await models.getAvailable(providerId));
-          if (model) {
-            await store.set(updateSettingsAtom, { model: { provider: providerId, id: model.id } });
-          }
+      },
+    });
+
+    try {
+      await models.login(
+        providerId,
+        type,
+        {
+          signal: abort.signal,
+          notify: (event) => {
+            if (event.type === "auth_url") void chrome.tabs.create({ url: event.url });
+            setDialog((current) => current && { ...current, events: [...current.events, event] });
+          },
+          prompt: (prompt) =>
+            new Promise<string>((resolve, reject) => {
+              const cancelled = () => reject(new Error("Login cancelled"));
+              abort.signal.addEventListener("abort", cancelled, { once: true });
+              // The flow can retract a prompt, e.g. when the browser redirect arrives first.
+              prompt.signal?.addEventListener(
+                "abort",
+                () => {
+                  update({ prompt: undefined });
+                  cancelled();
+                },
+                { once: true },
+              );
+              update({
+                prompt: {
+                  prompt,
+                  submit: (value) => {
+                    update({ prompt: undefined });
+                    resolve(value);
+                  },
+                },
+              });
+            }),
+        },
+        { getDeviceId: () => deviceId },
+      );
+      setDialog(undefined);
+      ui.notify(`${provider?.name ?? providerId} connected`);
+      if (!session.model) {
+        const model = preferredModel(await models.getAvailable(providerId));
+        if (model) {
+          await store.set(updateSettingsAtom, { model: { provider: providerId, id: model.id } });
         }
-      } catch (error) {
-        if (abort.signal.aborted) return;
-        update({
-          prompt: undefined,
-          error: errorMessage(error),
-        });
       }
-    },
-    [app],
-  );
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      update({
+        prompt: undefined,
+        error: errorMessage(error),
+      });
+    }
+  };
 
   return (
     <TooltipProvider>

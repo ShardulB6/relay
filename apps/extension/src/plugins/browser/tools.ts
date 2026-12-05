@@ -140,11 +140,9 @@ async function element(
       `Unknown or stale ref "${ref}". Refs only live until the next snapshot or navigation; take a new snapshot.`,
     );
   }
-  if (selector) {
-    const found = await target.waitForSelector(selector, { timeout: 10_000, signal });
-    if (found) return found;
-  }
-  throw new Error(selector ? `No element matches ${selector}.` : "Pass a ref or a selector.");
+  if (!selector) throw new Error("Pass a ref or a selector.");
+  // Without `hidden`, this resolves to the element or throws when it times out.
+  return (await target.waitForSelector(selector, { timeout: 10_000, signal }))!;
 }
 
 /**

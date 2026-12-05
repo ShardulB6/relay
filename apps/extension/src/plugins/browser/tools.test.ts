@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vite-plus/test";
 
 import type { AttachedFiles, UserQuestion } from "../../core/plugin.ts";
-import { chromeStore } from "../../core/storage.ts";
+import { pluginStore } from "../../core/storage.ts";
 import {
   describeInPage,
   focusedInPage,
@@ -136,7 +136,7 @@ function harness(url: string, pageUrl = url, files = noFiles) {
       query: vi.fn(async () => [{ id: 1, url }]),
     },
   });
-  const sites = new SitePolicies(chromeStore("plugin:browser"));
+  const sites = new SitePolicies(pluginStore("browser"));
   const known = new KnownSites();
   const ask = vi.fn(allowAll);
   const tools = new Map(browserTools({ tabs, sites, known }).map((tool) => [tool.name, tool]));
@@ -207,7 +207,7 @@ test("a tool stopped before it attached does not attach after Stop detached ever
     tabs: { get: vi.fn(() => new Promise((resolve) => (showTab = resolve))) },
   });
   const tabs = new AttachedTabs();
-  const sites = new SitePolicies(chromeStore("plugin:browser"));
+  const sites = new SitePolicies(pluginStore("browser"));
   const evaluate = browserTools({ tabs, sites, known: new KnownSites() }).find(
     (tool) => tool.name === "page_evaluate",
   )!;

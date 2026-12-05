@@ -17,6 +17,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { imageSrc } from "./images.ts";
 
 /** A `codemode` call as the transcript has it. */
+/** The text blocks of a tool result, one per line. */
+export function textOf(content: readonly (TextContent | ImageContent)[]): string {
+  return content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+}
+
 export interface CodemodeCallProps {
   args: unknown;
   /** Absent while the script runs. */
@@ -73,11 +78,9 @@ function calls({ result, nested }: CodemodeCallProps): string {
 
 /** The script, the calls it made, its output and the images it showed. */
 export function CodemodeCall(context: CodemodeCallProps) {
-  const { code = "" } = (context.args ?? {}) as { code?: string };
+  const { code = "" } = context.args as { code?: string };
   const content = context.result?.content ?? [];
-  const output = context.result
-    ? content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")
-    : context.output;
+  const output = context.result ? textOf(content) : context.output;
   const images = content.filter((block) => block.type === "image");
   const made = calls(context);
   return (

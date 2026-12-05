@@ -15,7 +15,7 @@ import type {
   SettingsPage,
   Tool,
 } from "./plugin.ts";
-import { chromeStore } from "./storage.ts";
+import { pluginStore } from "./storage.ts";
 import { toPiTool, type ToolServices } from "./tools.ts";
 
 /** Plugin ids name the plugin's pi extension and prompt sections, so they follow pi's key rules. */
@@ -78,7 +78,7 @@ export class PluginHost {
       },
       on: <E extends RelayEventName>(event: E, handler: RelayEventHandler<E>) =>
         void handlers.push([event, { pluginId: plugin.id, run: handler as Handler["run"] }]),
-      storage: chromeStore(`plugin:${plugin.id}`),
+      storage: pluginStore(plugin.id),
     };
     try {
       if (!PLUGIN_ID.test(plugin.id)) {

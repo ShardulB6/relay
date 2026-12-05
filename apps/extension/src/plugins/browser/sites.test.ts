@@ -1,6 +1,6 @@
 import { expect, test } from "vite-plus/test";
 
-import { chromeStore } from "../../core/storage.ts";
+import { pluginStore } from "../../core/storage.ts";
 import { listedPolicy, parseSite, SitePolicies } from "./sites.ts";
 
 test("a site is named by a hostname or any URL on it", () => {
@@ -22,7 +22,7 @@ test("a site's rule covers its subdomains, and the closest rule wins", () => {
 });
 
 test("sites the user has not listed follow the default, which starts as ask", async () => {
-  const policies = new SitePolicies(chromeStore("plugin:browser"));
+  const policies = new SitePolicies(pluginStore("browser"));
   expect(await policies.policy("https://example.com/")).toBe("ask");
   await policies.setDefault("allow");
   expect(await policies.policy("https://example.com/")).toBe("allow");

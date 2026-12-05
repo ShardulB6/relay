@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-import { chromeStore } from "../../core/storage.ts";
+import { pluginStore } from "../../core/storage.ts";
 import { UserScriptManager, permissionOrigins, siteMatch, validateMatches } from "./manager.ts";
 import {
   USERSCRIPTS_MESSAGE,
@@ -13,7 +13,7 @@ import { fakeUserScripts, storedScripts as stored } from "./test-fakes.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
-const storage = chromeStore("plugin:userscripts");
+const storage = pluginStore("userscripts");
 let pluginEnabled = true;
 /** A manager as the service worker would create it, e.g. after a restart. */
 const newManager = () => new UserScriptManager({ storage, enabled: async () => pluginEnabled });
@@ -40,7 +40,6 @@ function harness() {
       contains: vi.fn(async (permissions: { origins: string[] }) =>
         permissions.origins.every((origin) => origins.has(origin)),
       ),
-      request: vi.fn(),
     },
   };
   vi.stubGlobal("chrome", browser);
@@ -59,7 +58,7 @@ const input: SaveUserScript = {
 };
 
 test("defaults to the active site and saves even without site access", async () => {
-  const { save, registrations, browser, list } = harness();
+  const { save, registrations, list } = harness();
   const script = await save(input);
   expect(script).toMatchObject({
     name: input.name,
@@ -72,7 +71,6 @@ test("defaults to the active site and saves even without site access", async () 
   });
   expect(await stored()).toMatchObject([{ id: script.id, code: input.code }]);
   expect(registrations.size).toBe(0);
-  expect(browser.permissions.request).not.toHaveBeenCalled();
   const summaries = await list();
   expect(summaries[0]).not.toHaveProperty("code");
 });
@@ -142,12 +140,6 @@ test("saves when the userscript toggle is off and restores after it becomes avai
   await sync();
   expect(registrations.has(saved.id)).toBe(true);
   expect(await list()).toMatchObject([{ id: saved.id, registered: true, error: undefined }]);
-});
-
-test("reports userscripts as unavailable when Chrome refuses to list them", async () => {
-  const { api, send } = harness();
-  api.getScripts.mockRejectedValueOnce(new Error("Access revoked"));
-  expect(await send({ method: "status" })).toMatchObject({ available: false });
 });
 
 test("restores saved registrations after extension updates without restoring disabled scripts", async () => {

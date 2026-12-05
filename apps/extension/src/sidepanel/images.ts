@@ -68,8 +68,3 @@ export async function prepareImage(
     bitmap.close();
   }
 }
-
-/** Image files from a paste or drop, in the order they were given. */
-export function imageFiles(transfer: DataTransfer | null): File[] {
-  return [...(transfer?.files ?? [])].filter((file) => file.type.startsWith("image/"));
-}

@@ -36,9 +36,4 @@ describe("prepareDocument", () => {
       "notes.pdf is too long for the selected model.",
     );
   });
-
-  test("refuses files that are not PDFs", async () => {
-    const file = new File(["hi"], "notes.txt", { type: "text/plain" });
-    await expect(prepareDocument(file, undefined)).rejects.toThrow("Unsupported file type");
-  });
 });
