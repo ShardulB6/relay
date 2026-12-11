@@ -103,6 +103,7 @@ function harness(url: string, pageUrl = url, files = noFiles) {
     hover: vi.fn(),
     type: vi.fn(),
     focus: vi.fn(),
+    screenshot: vi.fn(async () => "jpeg"),
     dispose: vi.fn(),
     frame: { page: () => ({ keyboard, mouse }) },
   };
@@ -784,9 +785,11 @@ describe("approvals", () => {
 });
 
 describe("the user's other tabs", () => {
-  const NEWS = "https://news.example.com/";
-  const MAIL = "https://mail.test/inbox/123";
-  const READ_MAIL = "Allow Relay to read and control your tab on mail.test?";
+  const NEWS = "https://example.com/";
+  // On a subdomain of the site the user is on, which says nothing about it.
+  const MAIL = "https://mail.example.com/inbox/123";
+  const SUBJECT = "Re: salary - me@example.com";
+  const READ_MAIL = "Allow Relay to read and control your tabs on mail.example.com?";
   const asked = (web: Pick<ReturnType<typeof harness>, "ask">) =>
     web.ask.mock.calls.map(([question]) => question.question);
 
@@ -795,7 +798,7 @@ describe("the user's other tabs", () => {
     const web = harness(NEWS);
     const tabs: Record<number, Partial<chrome.tabs.Tab>> = {
       1: { id: 1, url: NEWS, title: "News" },
-      7: { id: 7, url: MAIL, title: "Re: salary - me@mail.test" },
+      7: { id: 7, url: MAIL, title: SUBJECT },
     };
     vi.mocked(chrome.tabs.get).mockImplementation(
       async (id: number) => (tabs[id] ?? { id, url: NEWS }) as never,
@@ -808,7 +811,7 @@ describe("the user's other tabs", () => {
     const web = withMailTab();
     expect(await web.run("tabs_list", {})).toEqual([
       expect.objectContaining({ id: 1, title: "News", url: NEWS }),
-      expect.objectContaining({ id: 7, title: "", url: "https://mail.test/" }),
+      expect.objectContaining({ id: 7, title: "", url: "https://mail.example.com/" }),
     ]);
 
     web.ask.mockResolvedValueOnce(["Don't allow"]);
@@ -821,13 +824,64 @@ describe("the user's other tabs", () => {
     await web.run("page_screenshot", { tabId: 7 });
     expect(asked(web)).toEqual([READ_MAIL, READ_MAIL]);
     expect(await web.run("tabs_list", {})).toContainEqual(
-      expect.objectContaining({ id: 7, title: "Re: salary - me@mail.test", url: MAIL }),
+      expect.objectContaining({ id: 7, title: SUBJECT, url: MAIL }),
     );
 
     // A tab that went to another site since it was attached is asked about too.
     const navigated = harness(NEWS, MAIL);
     await navigated.run("page_snapshot", {});
     expect(asked(navigated)).toEqual([READ_MAIL]);
+  });
+
+  test("are not read when the tab goes to one while Relay waits", async () => {
+    const BANK = "https://bank.example.org/";
+    // While the user decides whether Relay may read the mail.
+    const deciding = harness(NEWS, MAIL);
+    deciding.ask.mockImplementationOnce(async () => {
+      deciding.page.url = () => BANK;
+      return ["Allow"];
+    });
+    await expect(deciding.run("page_snapshot", {})).rejects.toThrow("went to another page");
+    expect(deciding.page.evaluate).not.toHaveBeenCalled();
+
+    // While a tool waits for an element.
+    const web = harness(NEWS);
+    web.page.waitForSelector.mockImplementation(async () => {
+      web.page.url = () => MAIL;
+      return web.handle;
+    });
+    await expect(web.run("page_screenshot", { selector: "#mail" })).rejects.toThrow(
+      "went to another page",
+    );
+    web.page.url = () => NEWS;
+    web.target.info = PLAIN;
+    await expect(web.run("page_click", { selector: "#mail" })).rejects.toThrow(
+      "went to another page",
+    );
+    expect(web.mouse.click).not.toHaveBeenCalled();
+    expect(web.ask).not.toHaveBeenCalled();
+  });
+
+  test("a redirect lands on shows only its site, until the user lets Relay read it", async () => {
+    const web = withMailTab();
+    web.known.addFrom("open short.example");
+    web.page.goto.mockImplementation(async () => {
+      web.page.url = () => MAIL;
+      return null;
+    });
+    web.page.title.mockResolvedValue(SUBJECT);
+    expect(await web.run("page_goto", { url: "https://short.example/x" })).toEqual({
+      url: "https://mail.example.com/",
+      title: "",
+    });
+    // The harness gives the new tab id 2.
+    web.tabs[2] = { id: 2, url: MAIL, title: SUBJECT };
+    expect(await web.run("tabs_open", { url: "https://short.example/y" })).toMatchObject({
+      id: 2,
+      url: "https://mail.example.com/",
+      title: "",
+    });
+    expect(web.ask).not.toHaveBeenCalled();
   });
 
   test("are closed only once the user allows it, unlike tabs Relay opened", async () => {
@@ -838,8 +892,8 @@ describe("the user's other tabs", () => {
     await web.run("tabs_close", { tabId: 7 });
     expect(chrome.tabs.remove).toHaveBeenCalledWith(7);
     expect(asked(web)).toEqual([
-      "Allow Relay to close your tab “Re: salary - me@mail.test” on mail.test?",
-      "Allow Relay to close your tab “Re: salary - me@mail.test” on mail.test?",
+      `Allow Relay to close your tab “${SUBJECT}” on mail.example.com?`,
+      `Allow Relay to close your tab “${SUBJECT}” on mail.example.com?`,
     ]);
 
     // A tab that is on no site, such as a new tab page, is asked about without one.
@@ -847,9 +901,17 @@ describe("the user's other tabs", () => {
     await web.run("tabs_close", { tabId: 9 });
     expect(asked(web).at(-1)).toBe("Allow Relay to close your tab “New Tab”?");
 
+    // Not if the tab went elsewhere while the user decided.
+    web.ask.mockImplementationOnce(async () => {
+      web.tabs[7] = { id: 7, url: "https://mail.example.com/compose", title: "Draft" };
+      return ["Allow"];
+    });
+    await expect(web.run("tabs_close", { tabId: 7 })).rejects.toThrow("went to another page");
+    expect(chrome.tabs.remove).toHaveBeenCalledTimes(2);
+
     const { id } = (await web.run("tabs_open", { url: `${NEWS}world` })) as { id: number };
     await web.run("tabs_close", { tabId: id });
-    expect(web.ask).toHaveBeenCalledTimes(3);
+    expect(web.ask).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -960,6 +1022,7 @@ describe("describeInPage", () => {
     expect(describeInPage(element("input", { autocomplete: "cc-number" })).secret).toBe("payment");
     expect(describeInPage(element("input", { name: "cvv" })).secret).toBe("payment");
     expect(describeInPage(element("input", { autocomplete: "one-time-code" })).secret).toBe("code");
+    expect(describeInPage(element("input", { name: "one_time_code" })).secret).toBe("code");
     expect(describeInPage(element("input", { name: "email" })).secret).toBeUndefined();
   });
 });

@@ -19,16 +19,20 @@ What a request holds:
 - The conversation: your messages and the agent's replies so far.
 - The title and address of the tab you are on when you send a message, unless you blocked that
   site in Relay's settings.
-- What the agent reads from your tabs to do the task: a text view of a page (including what is
-  typed into its fields, except passwords, card details and one-time codes), screenshots, and the
-  sites of your other open tabs. Relay asks you before it reads a site you didn't name in your
-  message or weren't on.
+- What the agent reads from your tabs to do the task: a text view of a page, screenshots, and the
+  sites of your other open tabs. The text view includes what is typed into the page's fields,
+  except the passwords, card details and one-time codes Relay recognizes as such. Screenshots show
+  whatever is on screen, those included. Relay asks you before it reads a site you didn't name in
+  your message or weren't on, unless you set that site to Allow in Relay's settings.
 - Files you attach: images, and the text of PDFs.
 - For conversation titles, your first message also goes to the title model you choose in
   settings.
 
 Each provider handles this data under its own terms and privacy policy. Read them before you
 connect one.
+
+Websites also receive what the agent types, submits or uploads on them for you, as they would if
+you did it yourself.
 
 ## What stays in your browser
 
@@ -59,7 +63,7 @@ provider deletes its key or tokens. Uninstalling Relay deletes everything it sto
 | `storage`, `unlimitedStorage`                        | To keep your settings, conversations and attached files on your device.                                                |
 | `userScripts`                                        | To run the userscripts you approve on the sites you choose.                                                            |
 | `api.openai.com`, `auth.openai.com`, `openrouter.ai` | To call the model providers you connect.                                                                               |
-| Optional access to sites                             | Asked for one site at a time, only when you let a userscript run there.                                                |
+| Optional access to sites                             | Asked for in settings, for the sites a userscript runs on, when you give it access to them.                            |
 
 ## Contact
 

@@ -31,7 +31,18 @@ export async function isBlocked(sites: SitePolicies, url: string | undefined): P
 export async function approve(
   sites: SitePolicies,
   ask: ToolOptions["ask"],
-  { url, header, action }: { url: string; header: string; action: string },
+  {
+    url,
+    header,
+    action,
+    once = "Just this once.",
+  }: {
+    url: string;
+    header: string;
+    action: string;
+    /** What allowing it without "Always allow" covers. */
+    once?: string;
+  },
 ): Promise<boolean> {
   const site = siteOf(url);
   const policy = await sites.policy(url);
@@ -42,7 +53,7 @@ export async function approve(
     header,
     question: `Allow Relay to ${action}?`,
     options: [
-      { label: ALLOW, description: "Just this once." },
+      { label: ALLOW, description: once },
       {
         label: always,
         description: `Relay won't ask again on ${site}. Change this in the Browser scripting plugin's settings.`,
@@ -62,6 +73,9 @@ export async function approve(
  * Sites the user named in their messages, was on when they sent one, or let Relay read or go to
  * since. Reading them and going to them is what the user asked for, so it needs no approval;
  * acting on them still follows their policy.
+ *
+ * Each is one host, with or without "www.": naming google.com says nothing about
+ * mail.google.com, which holds the user's mail.
  */
 export class KnownSites {
   #sites = new Set<string>();
@@ -69,12 +83,12 @@ export class KnownSites {
   /** Remember the sites named in `text`, by hostname or URL. */
   addFrom(text: string): void {
     for (const [name] of text.toLowerCase().matchAll(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/g)) {
-      this.#sites.add(name);
+      this.add(name);
     }
   }
 
   add(site: string): void {
-    this.#sites.add(site);
+    this.#sites.add(withoutWww(site));
   }
 
   /** Forget them all, once the agent finishes the messages that named them. */
@@ -82,29 +96,36 @@ export class KnownSites {
     this.#sites.clear();
   }
 
-  /** Whether the user named `site`, or a domain it is part of. */
   has(site: string): boolean {
-    const labels = site.split(".");
-    return labels.some((_, index) => this.#sites.has(labels.slice(index).join(".")));
+    return this.#sites.has(withoutWww(site));
   }
 }
 
+function withoutWww(site: string): string {
+  return site.replace(/^www\./, "");
+}
+
+/** What allowing a site once covers, when that lets Relay read it for the rest of the task. */
+const FOR_THIS_TASK = "Relay can read it until it finishes this task.";
+
 /**
- * Let a script take the tab from `from` to `to`. Staying on the site, or going to one the user
- * named, needs no approval; any other site follows its policy.
+ * Let a script go to `to`. Going to a site the user named, was on, or let Relay reach needs no
+ * approval; any other site follows its policy.
  */
 export async function approveNavigation(
   sites: SitePolicies,
   known: KnownSites,
   ask: ToolOptions["ask"],
-  from: string | undefined,
   to: string,
 ): Promise<void> {
   const site = siteOf(to);
-  // A tab that has not loaded anything yet has an empty URL.
-  const sameSite = !!from && siteOf(from) === site;
-  if (sameSite || known.has(site)) return assertNotBlocked(sites, to);
-  await approve(sites, ask, { url: to, header: "New site", action: `open ${clip(to, 120)}` });
+  if (known.has(site)) return assertNotBlocked(sites, to);
+  await approve(sites, ask, {
+    url: to,
+    header: "New site",
+    action: `open ${clip(to, 120)}`,
+    once: FOR_THIS_TASK,
+  });
   // The script goes there to read it.
   known.add(site);
 }
@@ -125,9 +146,23 @@ export async function approveReading(
   await approve(sites, ask, {
     url,
     header: "Read site",
-    action: `read and control your tab on ${site}`,
+    action: `read and control your tabs on ${site}`,
+    once: FOR_THIS_TASK,
   });
   known.add(site);
+}
+
+/**
+ * Whether scripts may read the site `url` is on without asking: one the user named, was on, or
+ * let Relay reach, or one they allow. Never a blocked one.
+ */
+export async function isReadable(
+  sites: SitePolicies,
+  known: KnownSites,
+  url: string,
+): Promise<boolean> {
+  const policy = await sites.policy(url);
+  return policy !== "block" && (known.has(siteOf(url)) || policy === "allow");
 }
 
 export function clip(text: string, max: number): string {
@@ -229,7 +264,7 @@ export function describeInPage(target: Element): ElementInfo {
   const secret =
     type === "password"
       ? "password"
-      : /one-time-code/.test(hints)
+      : /one.?time.?code/.test(hints)
         ? "code"
         : /\bcc-|card.?(number|num|no)\b|cardnumber|\bcvc|\bcvv|\bcsc\b|security.?code/.test(hints)
           ? "payment"

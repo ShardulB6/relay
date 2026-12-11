@@ -16,25 +16,28 @@ import { UserScriptsSettings } from "./settings.tsx";
 const Id = obj({ id: str() });
 
 /**
- * Have the user approve a script that is about to run: it runs on every matching page load,
- * even with Relay closed, so a page that talked the agent into writing one could keep reading
- * that site. Each change is approved on its own, with the code and sites it runs on.
+ * Have the user approve a script the agent saves or turns on: it runs on every matching page
+ * load, even with Relay closed, so a page that talked the agent into writing one could keep
+ * reading that site. Each change is approved on its own, with the code and sites it runs on.
  */
 function approveScript(
   ask: ToolOptions["ask"],
   verb: string,
-  script: { name: string; matches: readonly string[]; code: string },
+  script: { name: string; matches: readonly string[]; code: string; enabled: boolean },
 ): Promise<void> {
+  // On one short line, so a long name cannot push the sites out of view.
+  const line = script.name.replace(/\s+/g, " ").trim();
+  const name = line.length > 80 ? `${line.slice(0, 79)}…` : line;
   return confirmAction(ask, {
     header: "Userscript",
-    question: `Allow Relay to ${verb} the userscript “${script.name.trim()}”? It runs on ${script.matches.join(", ")} on every page load, even when Relay is closed.`,
-    detail: script.code,
+    question: `Allow Relay to ${verb} the userscript “${name}”?`,
+    detail: `Runs on ${script.matches.join(", ")} on every page load, even when Relay is closed${script.enabled ? "" : ", once turned on"}.\n\n${script.code}`,
   });
 }
 
 /**
- * Save `input` once the user approves it, when it will run. A new script without match patterns
- * gets the active tab's site here, so the user approves the patterns it is saved with.
+ * Save `input` once the user approves it. A new script without match patterns gets the active
+ * tab's site here, so the user approves the patterns it is saved with.
  */
 async function saveScript(ask: ToolOptions["ask"], input: SaveUserScript) {
   const previous = input.id === undefined ? undefined : await userscripts.get(input.id);
@@ -43,10 +46,9 @@ async function saveScript(ask: ToolOptions["ask"], input: SaveUserScript) {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     matches = [siteMatch(tab?.url ?? "")];
   }
-  if (input.enabled ?? previous?.enabled ?? true) {
-    await approveScript(ask, previous ? "change" : "save", { ...input, matches });
-  }
-  return userscripts.save({ ...input, matches });
+  const enabled = input.enabled ?? previous?.enabled ?? true;
+  await approveScript(ask, previous ? "change" : "save", { ...input, matches, enabled });
+  return userscripts.save({ ...input, matches, enabled });
 }
 
 export default definePlugin({

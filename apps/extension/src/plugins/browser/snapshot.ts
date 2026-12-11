@@ -154,10 +154,10 @@ export function snapshotInPage(options: SnapshotOptions): string {
   // the model never needs one, and it would go to the model provider.
   const secret = (el: HTMLInputElement): boolean => {
     const hints =
-      `${el.getAttribute("autocomplete") ?? ""} ${el.name} ${el.id} ${el.getAttribute("aria-label") ?? ""} ${el.placeholder}`.toLowerCase();
+      `${el.getAttribute("autocomplete") ?? ""} ${el.name} ${el.id} ${el.getAttribute("aria-label") ?? ""} ${el.placeholder} ${nameOf(el)}`.toLowerCase();
     return (
       el.type === "password" ||
-      /one-time-code/.test(hints) ||
+      /one.?time.?code/.test(hints) ||
       /\bcc-|card.?(number|num|no)\b|cardnumber|\bcvc|\bcvv|\bcsc\b|security.?code/.test(hints)
     );
   };

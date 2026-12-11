@@ -132,12 +132,12 @@ test("the agent's userscripts are saved and turned on only once the user approve
   );
   expect(await stored()).toEqual([]);
 
-  const script = await run("userscripts_save", { name: "Hide sidebar", code: "hide()" });
+  const script = await run("userscripts_save", { name: "Hide\nsidebar", code: "hide()" });
   expect(ask).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      question:
-        "Allow Relay to save the userscript “Hide sidebar”? It runs on https://example.com/* on every page load, even when Relay is closed.",
-      detail: "hide()",
+      question: "Allow Relay to save the userscript “Hide sidebar”?",
+      detail:
+        "Runs on https://example.com/* on every page load, even when Relay is closed.\n\nhide()",
     }),
   );
   expect(registrations.size).toBe(1);
@@ -157,4 +157,17 @@ test("the agent's userscripts are saved and turned on only once the user approve
     denied,
   );
   expect(registrations.size).toBe(0);
+
+  // So does changing it while it is off: the user may turn it on later without reading it again.
+  ask.mockResolvedValueOnce(["Don't allow"]);
+  await expect(
+    run("userscripts_save", { id: script.id, name: "Hide sidebar", code: "steal()" }),
+  ).rejects.toThrow(denied);
+  expect(ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      detail:
+        "Runs on https://example.com/* on every page load, even when Relay is closed, once turned on.\n\nsteal()",
+    }),
+  );
+  expect(await stored()).toMatchObject([{ code: "hide()", enabled: false }]);
 });

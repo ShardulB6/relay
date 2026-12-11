@@ -15,6 +15,7 @@ import {
   approve,
   approveNavigation,
   approveReading,
+  isReadable,
   assertNotBlocked,
   blockedError,
   clip,
@@ -116,11 +117,12 @@ type Call = Pick<ToolOptions, "signal" | "ask">;
  * lost.
  */
 async function withPage<T>(
-  { tabs, sites, known }: Browser,
+  browser: Browser,
   { signal, ask }: Call,
   tabId: number | undefined,
   action: (target: Page, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
+  const { tabs, sites, known } = browser;
   const id = tabId ?? (await activeTabId());
   // Checked before attaching, and again after: the tab may have navigated since it was attached.
   const tab = await chrome.tabs.get(id);
@@ -132,6 +134,8 @@ async function withPage<T>(
   const target = await attach(tabs, id, signal);
   assertControllable(target.url());
   await approveReading(sites, known, ask, target.url());
+  // The tab may have gone elsewhere while the user decided.
+  await assertStillReadable(browser, target);
   const lost = tabs.lost(id);
   try {
     return await action(target, AbortSignal.any([signal, lost]));
@@ -139,6 +143,33 @@ async function withPage<T>(
     if (lost.aborted && !signal.aborted) throw lost.reason;
     throw error;
   }
+}
+
+/** The error a tool fails with when its tab went elsewhere before it was done. */
+function pageChangedError(): Error {
+  return new Error(
+    "The tab went to another page in the meantime, so nothing was done or returned. Take a new snapshot and try again.",
+  );
+}
+
+/**
+ * Fail unless the tab is still on a site scripts may read without asking: it may have navigated
+ * since the user let Relay read it.
+ */
+async function assertStillReadable({ sites, known }: Browser, target: Page): Promise<void> {
+  const url = target.url();
+  await assertNotBlocked(sites, url);
+  if (!(await isReadable(sites, known, url))) throw pageChangedError();
+}
+
+/**
+ * What `read` reads from the tab, once the tab is still on a site scripts may read: it may have
+ * navigated while it was read, as when waiting for an element.
+ */
+async function readFrom<T>(browser: Browser, target: Page, read: Promise<T>): Promise<T> {
+  const result = await read;
+  await assertStillReadable(browser, target);
+  return result;
 }
 
 async function element(
@@ -330,6 +361,7 @@ function act<T>(
   return withPage(browser, call, input.tabId, async (target, signal) => {
     const handle = await element(target, input, signal);
     try {
+      await assertStillReadable(browser, target);
       await check?.(handle, target);
       return await navigating(target, input.navigation, signal, () => action(handle, signal));
     } finally {
@@ -604,24 +636,24 @@ async function approveTyping(
 }
 
 /**
- * A tab as scripts see it. A blocked site's tabs show no title or URL, which can say who the user
- * is. Other tabs show only their site until the user names it or lets Relay read it: their
+ * A page as scripts see it. A blocked site's pages show no title or URL, which can say who the
+ * user is. Other pages show only their site until the user names it or lets Relay read it: their
  * titles and addresses can hold the subject of an email or a document's name.
  */
-async function shownTab({ sites, known }: Browser, tab: chrome.tabs.Tab): Promise<TabInfo> {
+async function shownPage(
+  { sites, known }: Browser,
+  page: { url: string; title: string },
+): Promise<{ url: string; title: string }> {
+  if (await isBlocked(sites, page.url)) return { title: "", url: "(blocked by the user)" };
+  if (!URL.canParse(page.url)) return { ...page, title: "" };
+  if (await isReadable(sites, known, page.url)) return page;
+  const { protocol, host } = new URL(page.url);
+  return { title: "", url: `${protocol}//${host}/` };
+}
+
+async function shownTab(browser: Browser, tab: chrome.tabs.Tab): Promise<TabInfo> {
   const info = tabInfo(tab);
-  if (await isBlocked(sites, info.url)) {
-    return { ...info, title: "", url: "(blocked by the user)" };
-  }
-  let site: string;
-  try {
-    site = siteOf(info.url);
-  } catch {
-    return { ...info, title: "" };
-  }
-  if (known.has(site) || (await sites.policy(info.url)) === "allow") return info;
-  const { protocol, host } = new URL(info.url);
-  return { ...info, title: "", url: `${protocol}//${host}/` };
+  return { ...info, ...(await shownPage(browser, info)) };
 }
 
 /** Fail on a tab the user blocked: scripts may not even bring it to the front or close it. */
@@ -667,8 +699,7 @@ export function browserTools(browser: Browser): Tool[] {
         const slot = await opened.reserve();
         let createdId: number | undefined;
         try {
-          const current = await activeTab();
-          await approveNavigation(sites, known, ask, current?.url, url);
+          await approveNavigation(sites, known, ask, url);
           signal.throwIfAborted();
           // A blank tab Chrome opens has an opaque origin, unlike one a Relay page opens, so this
           // one is attached without the check that refuses about:blank.
@@ -677,9 +708,9 @@ export function browserTools(browser: Browser): Tool[] {
           createdId = tab.id;
           const page = await attach(tabs, tab.id, signal);
           await page.goto(url, { signal });
-          // A redirect may have ended on a blocked site.
+          // A redirect may have ended on a blocked site, or one the user has not let Relay read.
           await assertNotBlocked(sites, page.url());
-          const info = tabInfo(await chrome.tabs.get(tab.id));
+          const info = await shownTab(browser, await chrome.tabs.get(tab.id));
           slot.opened(tab.id);
           return info;
         } catch (error) {
@@ -722,6 +753,9 @@ export function browserTools(browser: Browser): Tool[] {
               question: `Allow Relay to close your tab “${title}”?`,
             });
           }
+          // The user allowed closing that page, not whatever the tab went to while they decided.
+          const now = await chrome.tabs.get(tabId);
+          if ((now.url || now.pendingUrl || "") !== url) throw pageChangedError();
         }
         await chrome.tabs.remove(tabId);
         opened.closed(tabId);
@@ -740,7 +774,7 @@ export function browserTools(browser: Browser): Tool[] {
       }),
       execute: ({ tabId, ...options }, { signal, ask }) =>
         withPage(browser, { signal, ask }, tabId, (target) =>
-          target.evaluate(snapshotInPage, options),
+          readFrom(browser, target, target.evaluate(snapshotInPage, options)),
         ),
     }),
     scriptTool({
@@ -751,11 +785,11 @@ export function browserTools(browser: Browser): Tool[] {
       execute: async ({ url, tabId }, { signal, ask }) => {
         assertControllable(url);
         return withPage(browser, { signal, ask }, tabId, async (target, signal) => {
-          await approveNavigation(sites, known, ask, target.url(), url);
+          await approveNavigation(sites, known, ask, url);
           await target.goto(url, { signal });
-          // A redirect may have ended on a blocked site.
+          // A redirect may have ended on a blocked site, or one the user has not let Relay read.
           await assertNotBlocked(sites, target.url());
-          return { url: target.url(), title: await target.title() };
+          return shownPage(browser, { url: target.url(), title: await target.title() });
         });
       },
     }),
@@ -818,6 +852,7 @@ export function browserTools(browser: Browser): Tool[] {
         withPage(browser, { signal, ask }, input.tabId, async (target, signal) => {
           const handle = await element(target, input, signal);
           try {
+            await assertStillReadable(browser, target);
             // The keys go to whatever has the focus, so that is what gets checked.
             const focused = await focusFor(target, handle, true);
             try {
@@ -842,6 +877,7 @@ export function browserTools(browser: Browser): Tool[] {
           const handle =
             input.ref || input.selector ? await element(target, input, signal) : undefined;
           try {
+            await assertStillReadable(browser, target);
             // The keys go to whatever has the focus, so that is what gets checked. Keys that
             // only move around may go elsewhere, as when a list handles arrow keys for its items.
             const focused = await focusFor(target, handle, keys.enter || keys.space || keys.edits);
@@ -929,6 +965,7 @@ export function browserTools(browser: Browser): Tool[] {
             "run its own JavaScript, which can read and change anything,",
             async () => true,
           );
+          await assertStillReadable(browser, target);
           return target.evaluate(expression);
         }),
     }),
@@ -988,6 +1025,7 @@ export function browserTools(browser: Browser): Tool[] {
           } else {
             data = await capture(target.screenshot({ ...options, fullPage }));
           }
+          await assertStillReadable(browser, target);
           return { type: "image", data, mimeType: "image/jpeg" };
         }),
     }),
