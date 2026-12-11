@@ -152,7 +152,7 @@ export function snapshotInPage(options: SnapshotOptions): string {
 
   // A password, card detail or one-time code, as describeInPage in approval.ts recognizes them:
   // the model never needs one, and it would go to the model provider.
-  const secret = (el: HTMLInputElement | HTMLSelectElement): boolean => {
+  const secret = (el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): boolean => {
     const hints =
       `${el.getAttribute("autocomplete") ?? ""} ${el.name} ${el.id} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("placeholder") ?? ""} ${nameOf(el)}`.toLowerCase();
     return (
@@ -174,7 +174,9 @@ export function snapshotInPage(options: SnapshotOptions): string {
         line += secret(el) ? " (filled in)" : ` value=${JSON.stringify(clip(el.value, 60))}`;
       }
     } else if (el instanceof HTMLTextAreaElement) {
-      if (el.value) line += ` value=${JSON.stringify(clip(el.value, 60))}`;
+      if (el.value) {
+        line += secret(el) ? " (filled in)" : ` value=${JSON.stringify(clip(el.value, 60))}`;
+      }
     } else if (el instanceof HTMLSelectElement) {
       const selected = clean(el.selectedOptions[0]?.textContent ?? "");
       if (selected) {

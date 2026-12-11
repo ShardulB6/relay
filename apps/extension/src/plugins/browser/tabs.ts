@@ -7,6 +7,7 @@ import {
 } from "puppeteer-core/lib/puppeteer/puppeteer-core-browser.js";
 
 import type { KeyValueStore } from "../../core/storage.ts";
+import { KnownSites } from "./approval.ts";
 
 /** How many tabs Relay may have open at once, kept in the browser plugin's storage. */
 export const MAX_OPEN_TABS_KEY = "maxOpenTabs";
@@ -59,7 +60,8 @@ function tabLimitError(limit: number, openIds: readonly number[]): Error {
  */
 export class OpenedTabs {
   #storage: KeyValueStore;
-  #open = new Set<number>();
+  /** Each open tab, with the sites the user let Relay take it to. */
+  #open = new Map<number, KnownSites>();
   #pending = 0;
 
   constructor(storage: KeyValueStore) {
@@ -76,13 +78,13 @@ export class OpenedTabs {
   async reserve(): Promise<TabSlot> {
     const limit = await maxOpenTabs(this.#storage);
     if (this.#open.size + this.#pending >= limit) {
-      throw tabLimitError(limit, [...this.#open]);
+      throw tabLimitError(limit, [...this.#open.keys()]);
     }
     this.#pending++;
     return {
       opened: (tabId: number) => {
         this.#pending--;
-        this.#open.add(tabId);
+        this.#open.set(tabId, new KnownSites());
       },
       release: () => {
         this.#pending--;
@@ -93,6 +95,16 @@ export class OpenedTabs {
   /** Whether Relay opened `tabId`, and it is still open. */
   has(tabId: number): boolean {
     return this.#open.has(tabId);
+  }
+
+  /** Record that the user let Relay take `tabId`, if Relay opened it, to `site`. */
+  went(tabId: number, site: string): void {
+    this.#open.get(tabId)?.add(site);
+  }
+
+  /** Whether the user let Relay take `tabId` to `site`. */
+  wentTo(tabId: number, site: string): boolean {
+    return this.#open.get(tabId)?.has(site) ?? false;
   }
 
   /** Record that `tabId` was closed, freeing its slot at once. */

@@ -3,6 +3,7 @@ import { arr, bool, int, lit, nullable, obj, opt, str, unknown } from "@earendil
 import type {
   ElementHandle,
   ElementScreenshotOptions,
+  Frame,
   JSHandle,
   Keyboard,
   KeyInput,
@@ -121,7 +122,7 @@ async function withPage<T>(
   browser: Browser,
   { signal, ask }: Call,
   tabId: number | undefined,
-  action: (target: Page, signal: AbortSignal) => Promise<T>,
+  action: (target: Page, signal: AbortSignal, tabId: number) => Promise<T>,
 ): Promise<T> {
   const { tabs, sites, known } = browser;
   const id = tabId ?? (await activeTabId());
@@ -134,7 +135,7 @@ async function withPage<T>(
   await assertStillReadable(browser, target);
   const lost = tabs.lost(id);
   try {
-    return await action(target, AbortSignal.any([signal, lost]));
+    return await action(target, AbortSignal.any([signal, lost]), id);
   } catch (error) {
     if (lost.aborted && !signal.aborted) throw lost.reason;
     throw error;
@@ -198,7 +199,47 @@ async function readFrom<T>(browser: Browser, target: Page, read: Promise<T>): Pr
   return result;
 }
 
+/**
+ * Wait for `selector` in the tab. Whether it matches, and how soon, says something about the
+ * page, so the wait ends as soon as the tab goes to a site scripts may not read, and fails then
+ * however it ended.
+ */
+async function waitInPage(
+  browser: Browser,
+  target: Page,
+  selector: string,
+  options: { visible?: boolean; timeout?: number; signal: AbortSignal },
+): Promise<ElementHandle<Element> | null> {
+  const left = new AbortController();
+  const navigated = (frame: Frame) => {
+    if (frame !== target.mainFrame()) return;
+    assertStillReadable(browser, target).catch((error: unknown) => left.abort(error));
+  };
+  target.on("framenavigated", navigated);
+  let found: ElementHandle<Element> | null = null;
+  let failure: { error: unknown } | undefined;
+  try {
+    found = await target.waitForSelector(selector, {
+      ...options,
+      signal: AbortSignal.any([options.signal, left.signal]),
+    });
+  } catch (error) {
+    failure = { error };
+  } finally {
+    target.off("framenavigated", navigated);
+  }
+  try {
+    await assertStillReadable(browser, target);
+  } catch (error) {
+    await found?.dispose();
+    throw error;
+  }
+  if (failure) throw failure.error;
+  return found;
+}
+
 async function element(
+  browser: Browser,
   target: Page,
   { ref, selector }: { ref?: string; selector?: string },
   signal: AbortSignal,
@@ -214,7 +255,7 @@ async function element(
   }
   if (!selector) throw new Error("Pass a ref or a selector.");
   // Without `hidden`, this resolves to the element or throws when it times out.
-  return (await target.waitForSelector(selector, { timeout: 10_000, signal }))!;
+  return (await waitInPage(browser, target, selector, { timeout: 10_000, signal }))!;
 }
 
 /**
@@ -385,9 +426,8 @@ function act<T>(
   check?: (handle: ElementHandle<Element>, target: Page) => Promise<void>,
 ): Promise<T> {
   return withPage(browser, call, input.tabId, async (target, signal) => {
-    const handle = await element(target, input, signal);
+    const handle = await element(browser, target, input, signal);
     try {
-      await assertStillReadable(browser, target);
       await check?.(handle, target);
       return await navigating(target, input.navigation, signal, () => action(handle, signal));
     } finally {
@@ -699,8 +739,12 @@ export async function activeTabContext(
     // Its title and URL can say who the user is.
     return "Active tab: a site the user has blocked Relay on.";
   }
-  const theirs = tab.id === undefined || !browser.opened.has(tab.id);
-  if (theirs && tab.url) browser.known.add(siteOf(tab.url));
+  const site = tab.url && /^https?:/.test(tab.url) ? siteOf(tab.url) : undefined;
+  const theirs =
+    tab.id === undefined ||
+    !browser.opened.has(tab.id) ||
+    (site !== undefined && browser.opened.wentTo(tab.id, site));
+  if (theirs && site) browser.known.add(site);
   const { title, url } = await shownTab(browser, tab);
   return `Active tab: "${title}" at ${url || "(unknown URL)"}`;
 }
@@ -761,6 +805,7 @@ export function browserTools(browser: Browser): Tool[] {
           await assertNotBlocked(sites, page.url());
           const info = await shownTab(browser, await chrome.tabs.get(tab.id));
           slot.opened(tab.id);
+          opened.went(tab.id, siteOf(url));
           return info;
         } catch (error) {
           slot.release();
@@ -803,7 +848,8 @@ export function browserTools(browser: Browser): Tool[] {
           }
           // The user allowed closing that page, not whatever the tab went to while they decided.
           const now = await chrome.tabs.get(tabId);
-          if ((now.url || now.pendingUrl || "") !== url) throw pageChangedError();
+          if (now.url !== tab.url || now.pendingUrl !== tab.pendingUrl) throw pageChangedError();
+          await assertTabNotBlocked(sites, tabId);
         }
         await chrome.tabs.remove(tabId);
         opened.closed(tabId);
@@ -832,17 +878,19 @@ export function browserTools(browser: Browser): Tool[] {
       returns: obj({ url: str(), title: str() }),
       execute: async ({ url, tabId }, { signal, ask }) => {
         assertControllable(url);
-        return withPage(browser, { signal, ask }, tabId, async (target, signal) => {
+        return withPage(browser, { signal, ask }, tabId, async (target, signal, id) => {
           const from = target.url();
           await approveNavigation(sites, known, ask, url);
           // Leaving a page the user went to while they decided could lose their work there.
           if (target.url() !== from) throw pageChangedError();
+          opened.went(id, siteOf(url));
           await target.goto(url, { signal });
           // A redirect may have ended on a blocked site, or one the user has not let Relay read.
           await assertNotBlocked(sites, target.url());
+          const at = target.url();
           const title = await target.title();
-          // Read after the title, so a redirect in between hides the title along with the URL.
-          return shownPage(browser, { url: target.url(), title });
+          // A redirect while the title was read may have made it another page's.
+          return shownPage(browser, { url: target.url(), title: target.url() === at ? title : "" });
         });
       },
     }),
@@ -903,9 +951,8 @@ export function browserTools(browser: Browser): Tool[] {
       parameters: obj({ ...Target, text: str() }),
       execute: (input, { signal, ask }) =>
         withPage(browser, { signal, ask }, input.tabId, async (target, signal) => {
-          const handle = await element(target, input, signal);
+          const handle = await element(browser, target, input, signal);
           try {
-            await assertStillReadable(browser, target);
             // The keys go to whatever has the focus, so that is what gets checked.
             const focused = await focusFor(target, handle, true);
             try {
@@ -928,9 +975,8 @@ export function browserTools(browser: Browser): Tool[] {
         withPage(browser, { signal, ask }, input.tabId, async (target, signal) => {
           const keys = keysOf(input.key);
           const handle =
-            input.ref || input.selector ? await element(target, input, signal) : undefined;
+            input.ref || input.selector ? await element(browser, target, input, signal) : undefined;
           try {
-            await assertStillReadable(browser, target);
             // The keys go to whatever has the focus, so that is what gets checked. Keys that
             // only move around may go elsewhere, as when a list handles arrow keys for its items.
             const focused = await focusFor(target, handle, keys.enter || keys.space || keys.edits);
@@ -989,7 +1035,18 @@ export function browserTools(browser: Browser): Tool[] {
       parameters: obj({ ...Target, values: arr(str()) }),
       returns: arr(str()),
       execute: (input, { signal, ask }) =>
-        act(browser, input, { signal, ask }, (handle) => handle.select(...input.values)),
+        act(
+          browser,
+          input,
+          { signal, ask },
+          (handle) => handle.select(...input.values),
+          async (handle) => {
+            // A card's expiry month, say.
+            const info = await describe(handle);
+            if (info.frame) throw frameError();
+            if (info.secret) throw secretError(info.secret);
+          },
+        ),
     }),
     scriptTool({
       name: "page_hover",
@@ -1035,18 +1092,13 @@ export function browserTools(browser: Browser): Tool[] {
       execute: ({ selector, navigation, timeoutMs, tabId }, { signal, ask }) =>
         withPage(browser, { signal, ask }, tabId, async (target, signal) => {
           if (selector) {
-            try {
-              await (
-                await target.waitForSelector(selector, {
-                  visible: true,
-                  timeout: timeoutMs,
-                  signal,
-                })
-              )?.dispose();
-            } finally {
-              // Whether it matched says something about the page, which may be another site's now.
-              await assertStillReadable(browser, target);
-            }
+            await (
+              await waitInPage(browser, target, selector, {
+                visible: true,
+                timeout: timeoutMs,
+                signal,
+              })
+            )?.dispose();
           } else if (navigation) {
             await target.waitForNavigation({ timeout: timeoutMs, signal });
           } else {
@@ -1073,7 +1125,7 @@ export function browserTools(browser: Browser): Tool[] {
             );
           let data: string;
           if (ref || selector) {
-            const handle = await element(target, { ref, selector }, signal);
+            const handle = await element(browser, target, { ref, selector }, signal);
             try {
               await scrollIntoView(handle);
               const elementOptions: ElementScreenshotOptions & typeof options = {

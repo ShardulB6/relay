@@ -162,6 +162,8 @@ export async function isReadable(
   known: KnownSites,
   url: string,
 ): Promise<boolean> {
+  // Pages on no site, such as local files, are never read without asking.
+  if (!/^https?:/.test(url)) return false;
   const policy = await sites.policy(url);
   return policy !== "block" && (known.has(siteOf(url)) || policy === "allow");
 }
@@ -332,6 +334,6 @@ export function secretError(secret: NonNullable<ElementInfo["secret"]>): Error {
     code: "one-time codes",
   }[secret];
   return new Error(
-    `This field takes ${what}, which Relay never types. Ask the user to fill it in themselves in the tab, then continue.`,
+    `This field takes ${what}, which Relay never enters. Ask the user to fill it in themselves in the tab, then continue.`,
   );
 }

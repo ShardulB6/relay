@@ -103,11 +103,22 @@ function harness(url: string, pageUrl = url, files = noFiles) {
     hover: vi.fn(),
     type: vi.fn(),
     focus: vi.fn(),
+    select: vi.fn(async (...values: string[]) => values),
     screenshot: vi.fn(async () => "jpeg"),
     dispose: vi.fn(),
     frame: { page: () => ({ keyboard, mouse }) },
   };
+  // The page's main frame, and what listens for it to navigate.
+  const mainFrame = {};
+  const navigatedListeners = new Set<(frame: object) => void>();
   const page = {
+    on: vi.fn((_event: "framenavigated", listener: (frame: object) => void) => {
+      navigatedListeners.add(listener);
+    }),
+    off: vi.fn((_event: "framenavigated", listener: (frame: object) => void) => {
+      navigatedListeners.delete(listener);
+    }),
+    mainFrame: () => mainFrame,
     url: () => pageUrl,
     evaluate: vi.fn(async () => "evaluated"),
     goto: vi.fn(async () => null),
@@ -162,6 +173,11 @@ function harness(url: string, pageUrl = url, files = noFiles) {
   const removeTab = (tabId: number) => {
     for (const listener of removedListeners) listener(tabId);
   };
+  /** The page goes to `to` by itself, as a page can at any time. */
+  const navigate = (to: string) => {
+    page.url = () => to;
+    for (const listener of navigatedListeners) listener(mainFrame);
+  };
   return {
     run,
     page,
@@ -181,6 +197,7 @@ function harness(url: string, pageUrl = url, files = noFiles) {
     known,
     ask,
     removeTab,
+    navigate,
   };
 }
 
@@ -673,6 +690,12 @@ describe("approvals", () => {
     }
     expect(web.fill).not.toHaveBeenCalled();
     expect(web.handle.type).not.toHaveBeenCalled();
+    // Nor chosen, as a card's expiry month is.
+    web.target.info = { ...PLAIN, secret: "payment" };
+    await expect(web.run("page_select", { ref: "e3", values: ["04"] })).rejects.toThrow(
+      "Ask the user to fill it in themselves",
+    );
+    expect(web.handle.select).not.toHaveBeenCalled();
 
     // Nor key by key, though moving on from the field is fine.
     web.target.info = { ...FIELD, secret: "password" };
@@ -868,6 +891,13 @@ describe("the user's other tabs", () => {
       "went to another page",
     );
     expect(unattached.attach).not.toHaveBeenCalled();
+    // Or one it is already on its way to.
+    const leaving = withMailTab();
+    leaving.tabs[1] = { id: 1, url: NEWS, pendingUrl: MAIL };
+    leaving.ask.mockResolvedValueOnce(["Don't allow"]);
+    await expect(leaving.run("page_snapshot", { tabId: 1 })).rejects.toThrow("did not allow");
+    expect(asked(leaving)).toEqual([READ_MAIL]);
+    expect(leaving.attach).not.toHaveBeenCalled();
     // Or whether to go to another site: the user's new page there stays open.
     const going = harness(NEWS);
     going.ask.mockImplementationOnce(async () => {
@@ -899,6 +929,27 @@ describe("the user's other tabs", () => {
     await expect(web.run("page_wait_for", { selector: "#mail" })).rejects.toThrow(
       "went to another page",
     );
+    // So does its not showing up.
+    web.page.waitForSelector.mockImplementation(async () => {
+      web.page.url = () => MAIL;
+      throw new Error("Waiting for selector `#mail` failed");
+    });
+    for (const tool of ["page_wait_for", "page_hover"]) {
+      web.page.url = () => NEWS;
+      await expect(web.run(tool, { selector: "#mail" })).rejects.toThrow("went to another page");
+    }
+    // And how long it took: the wait ends as soon as the tab leaves.
+    web.page.url = () => NEWS;
+    web.page.waitForSelector.mockImplementation(
+      (_selector, { signal }) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason));
+          web.navigate(MAIL);
+        }),
+    );
+    await expect(web.run("page_wait_for", { selector: "#mail" })).rejects.toThrow(
+      "went to another page",
+    );
     expect(web.ask).not.toHaveBeenCalled();
 
     // Allowing every site does not let a tool go on in a page it cannot control.
@@ -910,6 +961,19 @@ describe("the user's other tabs", () => {
     });
     await expect(anywhere.run("page_screenshot", { selector: "#x" })).rejects.toThrow(
       "cannot be controlled",
+    );
+  });
+
+  test("on no site, such as local files, are listed without their names, even when one is theirs", async () => {
+    const web = withMailTab();
+    web.tabs[1] = { id: 1, url: "file:///home/me/notes.txt", title: "notes.txt" };
+    web.tabs[8] = { id: 8, url: "file:///home/me/salary.pdf", title: "salary.pdf" };
+    vi.mocked(chrome.tabs.query).mockResolvedValue([web.tabs[1]] as never);
+    await activeTabContext(web);
+    await web.sites.setDefault("allow");
+    vi.mocked(chrome.tabs.query).mockResolvedValue(Object.values(web.tabs) as never);
+    expect(await web.run("tabs_list", {})).toContainEqual(
+      expect.objectContaining({ id: 8, title: "", url: "file:///" }),
     );
   });
 
@@ -936,6 +1000,21 @@ describe("the user's other tabs", () => {
     expect(await activeTabContext(redirected)).toBe('Active tab: "" at https://mail.example.com/');
     await redirected.run("page_snapshot", { tabId: 7 });
     expect(asked(redirected)).toEqual([READ_MAIL]);
+
+    // While it is still where the user let Relay take it, it is theirs in their next message.
+    const followUp = withMailTab();
+    const { id } = (await followUp.run("tabs_open", { url: `${NEWS}world` })) as { id: number };
+    followUp.known.clear(); // What the browser plugin does when the run ends.
+    followUp.tabs[id] = { id, url: `${NEWS}world`, title: "World" };
+    vi.mocked(chrome.tabs.query).mockResolvedValue([followUp.tabs[id]] as never);
+    expect(await activeTabContext(followUp)).toBe(`Active tab: "World" at ${NEWS}world`);
+    expect(followUp.ask).not.toHaveBeenCalled();
+    // Or where it went with the user's leave after that.
+    await followUp.run("page_goto", { url: "https://other.test/", tabId: id });
+    followUp.known.clear();
+    followUp.tabs[id] = { id, url: "https://other.test/", title: "Other" };
+    vi.mocked(chrome.tabs.query).mockResolvedValue([followUp.tabs[id]] as never);
+    expect(await activeTabContext(followUp)).toBe('Active tab: "Other" at https://other.test/');
   });
 
   test("a redirect lands on shows only its site, until the user lets Relay read it", async () => {
@@ -959,6 +1038,20 @@ describe("the user's other tabs", () => {
     });
     expect(await web.run("page_goto", { url: "https://short.example/x" })).toEqual({
       url: "https://mail.example.com/",
+      title: "",
+    });
+    // Or from it, to a site Relay may read.
+    web.page.url = () => NEWS;
+    web.page.goto.mockImplementation(async () => {
+      web.page.url = () => MAIL;
+      return null;
+    });
+    web.page.title.mockImplementation(async () => {
+      web.page.url = () => NEWS;
+      return SUBJECT;
+    });
+    expect(await web.run("page_goto", { url: "https://short.example/x" })).toEqual({
+      url: NEWS,
       title: "",
     });
     // The harness gives the new tab id 2.
@@ -999,6 +1092,11 @@ describe("the user's other tabs", () => {
       return ["Allow"];
     });
     await expect(web.run("tabs_close", { tabId: 7 })).rejects.toThrow("went to another page");
+    web.ask.mockImplementationOnce(async () => {
+      web.tabs[7] = { ...web.tabs[7], pendingUrl: "https://bank.example.org/" };
+      return ["Allow"];
+    });
+    await expect(web.run("tabs_close", { tabId: 7 })).rejects.toThrow("went to another page");
     expect(chrome.tabs.remove).toHaveBeenCalledTimes(2);
 
     const { id } = (await web.run("tabs_open", { url: `${NEWS}world` })) as { id: number };
@@ -1007,7 +1105,7 @@ describe("the user's other tabs", () => {
     await web.sites.set("mail.example.com", "allow");
     web.tabs[7] = { id: 7, url: MAIL, title: SUBJECT };
     await web.run("tabs_close", { tabId: 7 });
-    expect(web.ask).toHaveBeenCalledTimes(4);
+    expect(web.ask).toHaveBeenCalledTimes(5);
   });
 });
 
