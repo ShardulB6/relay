@@ -107,7 +107,8 @@ function withoutWww(site: string): string {
 }
 
 /** What allowing a site once covers, when that lets Relay read it for the rest of the task. */
-const FOR_THIS_TASK = "Relay can read it until it finishes this task.";
+const forThisTask = (site: string) =>
+  `Relay can read and control your tabs on ${site} until it finishes this task.`;
 
 /**
  * Let a script go to `to`. Going to a site the user named, was on, or let Relay reach needs no
@@ -125,7 +126,7 @@ export async function approveNavigation(
     url: to,
     header: "New site",
     action: `open ${clip(to, 120)}`,
-    once: FOR_THIS_TASK,
+    once: forThisTask(site),
   });
   // The script goes there to read it.
   known.add(site);
@@ -148,7 +149,7 @@ export async function approveReading(
     url,
     header: "Read site",
     action: `read and control your tabs on ${site}`,
-    once: FOR_THIS_TASK,
+    once: forThisTask(site),
   });
   known.add(site);
 }

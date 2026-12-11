@@ -119,6 +119,14 @@ export function snapshotInPage(options: SnapshotOptions): string {
     return null;
   };
 
+  // A label's text, without what is typed into fields inside it: that may be a secret.
+  const labelText = (label: Element | null | undefined): string => {
+    if (!label) return "";
+    const copy = label.cloneNode(true) as Element;
+    for (const field of copy.querySelectorAll("input, textarea, select")) field.remove();
+    return copy.textContent ?? "";
+  };
+
   const nameOf = (el: Element): string => {
     const aria = el.getAttribute("aria-label");
     if (aria && clean(aria)) return clean(aria);
@@ -127,7 +135,7 @@ export function snapshotInPage(options: SnapshotOptions): string {
       const text = clean(
         labelledBy
           .split(/\s+/)
-          .map((id) => document.getElementById(id)?.textContent ?? "")
+          .map((id) => labelText(document.getElementById(id)))
           .join(" "),
       );
       if (text) return text;
@@ -137,7 +145,7 @@ export function snapshotInPage(options: SnapshotOptions): string {
       el instanceof HTMLTextAreaElement ||
       el instanceof HTMLSelectElement
     ) {
-      const label = clean(el.labels?.[0]?.textContent ?? "");
+      const label = clean(labelText(el.labels?.[0]));
       if (label) return label;
       if (el instanceof HTMLInputElement && ["button", "submit", "reset"].includes(el.type)) {
         return clean(el.value);

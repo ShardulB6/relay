@@ -133,6 +133,8 @@ async function withPage<T>(
   await approveReading(sites, known, ask, target.url());
   // The tab may have gone elsewhere while the user decided.
   await assertStillReadable(browser, target);
+  // The user let Relay read it there, so a tab Relay opened stays theirs there next message.
+  browser.opened.went(id, siteOf(target.url()));
   const lost = tabs.lost(id);
   try {
     return await action(target, AbortSignal.any([signal, lost]), id);

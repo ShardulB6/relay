@@ -1015,6 +1015,13 @@ describe("the user's other tabs", () => {
     followUp.tabs[id] = { id, url: "https://other.test/", title: "Other" };
     vi.mocked(chrome.tabs.query).mockResolvedValue([followUp.tabs[id]] as never);
     expect(await activeTabContext(followUp)).toBe('Active tab: "Other" at https://other.test/');
+    // Or a site the user let Relay read there, after a click took it there.
+    followUp.tabs[id] = { id, url: "https://third.test/", title: "Third" };
+    followUp.page.url = () => "https://third.test/";
+    await followUp.run("page_snapshot", { tabId: id });
+    followUp.known.clear();
+    vi.mocked(chrome.tabs.query).mockResolvedValue([followUp.tabs[id]] as never);
+    expect(await activeTabContext(followUp)).toBe('Active tab: "Third" at https://third.test/');
   });
 
   test("a redirect lands on shows only its site, until the user lets Relay read it", async () => {

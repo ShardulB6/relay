@@ -19,10 +19,12 @@ What a request holds:
 - The conversation: your messages and the agent's replies so far.
 - The title and address of the tab you are on when you send a message, unless you blocked that
   site in Relay's settings.
-- What the agent reads from your tabs to do the task: a text view of a page, screenshots, and the
-  sites of your other open tabs. The text view includes what is typed into the page's fields,
-  except the passwords, card details and one-time codes Relay recognizes as such. Screenshots show
-  whatever is on screen, those included. Relay asks you before it reads a site you didn't name in
+- What the agent reads from your tabs to do the task: a text view of a page, screenshots,
+  whatever JavaScript the agent runs in a page returns, and your other open tabs: their titles and
+  addresses on sites Relay may read, and only their sites otherwise. The text view includes what is
+  typed into the page's fields, except the passwords, card details and one-time codes Relay
+  recognizes as such. Screenshots show whatever is on screen, and the agent's JavaScript can read
+  anything in the page, those included. Relay asks you before it reads a site you didn't name in
   your message or weren't on, unless you set that site to Allow in Relay's settings.
 - Files you attach: images, and the text of PDFs.
 - For conversation titles, your first message also goes to the title model you choose in
