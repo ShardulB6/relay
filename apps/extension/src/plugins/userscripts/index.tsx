@@ -1,7 +1,9 @@
 import { arr, bool, obj, str } from "@earendil-works/pi-schema";
 
-import { definePlugin, scriptTool } from "../../core/plugin.ts";
+import { confirmAction, definePlugin, scriptTool, type ToolOptions } from "../../core/plugin.ts";
 import { userscripts } from "./client.ts";
+import { siteMatch } from "./manager.ts";
+import type { SaveUserScript } from "./protocol.ts";
 import { USERSCRIPTS_PROMPT } from "./prompt.ts";
 import {
   SaveUserScriptSchema,
@@ -12,6 +14,40 @@ import {
 import { UserScriptsSettings } from "./settings.tsx";
 
 const Id = obj({ id: str() });
+
+/**
+ * Have the user approve a script that is about to run: it runs on every matching page load,
+ * even with Relay closed, so a page that talked the agent into writing one could keep reading
+ * that site. Each change is approved on its own, with the code and sites it runs on.
+ */
+function approveScript(
+  ask: ToolOptions["ask"],
+  verb: string,
+  script: { name: string; matches: readonly string[]; code: string },
+): Promise<void> {
+  return confirmAction(ask, {
+    header: "Userscript",
+    question: `Allow Relay to ${verb} the userscript “${script.name.trim()}”? It runs on ${script.matches.join(", ")} on every page load, even when Relay is closed.`,
+    detail: script.code,
+  });
+}
+
+/**
+ * Save `input` once the user approves it, when it will run. A new script without match patterns
+ * gets the active tab's site here, so the user approves the patterns it is saved with.
+ */
+async function saveScript(ask: ToolOptions["ask"], input: SaveUserScript) {
+  const previous = input.id === undefined ? undefined : await userscripts.get(input.id);
+  let matches = input.matches ?? previous?.matches;
+  if (matches === undefined) {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    matches = [siteMatch(tab?.url ?? "")];
+  }
+  if (input.enabled ?? previous?.enabled ?? true) {
+    await approveScript(ask, previous ? "change" : "save", { ...input, matches });
+  }
+  return userscripts.save({ ...input, matches });
+}
 
 export default definePlugin({
   id: "userscripts",
@@ -39,14 +75,17 @@ export default definePlugin({
         description: "Create a userscript, or update the one with the given id.",
         parameters: SaveUserScriptSchema,
         returns: UserScriptDetailsSchema,
-        execute: (script) => userscripts.save(script),
+        execute: (script, { ask }) => saveScript(ask, script),
       }),
       scriptTool({
         name: "userscripts_set_enabled",
         description: "Turn a userscript on or off.",
         parameters: obj({ id: str(), enabled: bool() }),
         returns: UserScriptDetailsSchema,
-        execute: ({ id, enabled }) => userscripts.setEnabled(id, enabled),
+        execute: async ({ id, enabled }, { ask }) => {
+          if (enabled) await approveScript(ask, "turn on", await userscripts.get(id));
+          return userscripts.setEnabled(id, enabled);
+        },
       }),
       scriptTool({
         name: "userscripts_remove",

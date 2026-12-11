@@ -90,6 +90,11 @@ export class OpenedTabs {
     };
   }
 
+  /** Whether Relay opened `tabId`, and it is still open. */
+  has(tabId: number): boolean {
+    return this.#open.has(tabId);
+  }
+
   /** Record that `tabId` was closed, freeing its slot at once. */
   closed(tabId: number): void {
     this.#open.delete(tabId);

@@ -1,8 +1,5 @@
-import type { ToolOptions } from "../../core/plugin.ts";
+import { ALLOW, DENY, notAllowedError, type ToolOptions } from "../../core/plugin.ts";
 import { siteOf, type SitePolicies } from "./sites.ts";
-
-const ALLOW = "Allow";
-const DENY = "Don't allow";
 
 /** The error a tool fails with on a site the user blocked. */
 export function blockedError(site: string): Error {
@@ -58,15 +55,13 @@ export async function approve(
     await sites.set(site, "allow");
     return true;
   }
-  const said = answer.filter((text) => text !== DENY).join("; ");
-  throw new Error(
-    `The user did not allow this${said ? ` and said: "${said}"` : ""}. Nothing was done. Do not try to do it another way; ask the user what they want instead.`,
-  );
+  throw notAllowedError(answer);
 }
 
 /**
- * Sites the user named in their messages, or was on when they sent one. Going to them is what
- * they asked for, so it needs no approval; acting on them still follows their policy.
+ * Sites the user named in their messages, was on when they sent one, or let Relay read or go to
+ * since. Reading them and going to them is what the user asked for, so it needs no approval;
+ * acting on them still follows their policy.
  */
 export class KnownSites {
   #sites = new Set<string>();
@@ -110,9 +105,32 @@ export async function approveNavigation(
   const sameSite = !!from && siteOf(from) === site;
   if (sameSite || known.has(site)) return assertNotBlocked(sites, to);
   await approve(sites, ask, { url: to, header: "New site", action: `open ${clip(to, 120)}` });
+  // The script goes there to read it.
+  known.add(site);
 }
 
-function clip(text: string, max: number): string {
+/**
+ * Let a script read and control a tab on the site `url` is on. Its page can hold anything the
+ * user is signed in to, such as their mail, so a site the user did not name or let Relay reach
+ * follows its policy, and the user decides once per run.
+ */
+export async function approveReading(
+  sites: SitePolicies,
+  known: KnownSites,
+  ask: ToolOptions["ask"],
+  url: string,
+): Promise<void> {
+  const site = siteOf(url);
+  if (known.has(site)) return assertNotBlocked(sites, url);
+  await approve(sites, ask, {
+    url,
+    header: "Read site",
+    action: `read and control your tab on ${site}`,
+  });
+  known.add(site);
+}
+
+export function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 

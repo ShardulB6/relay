@@ -19,10 +19,11 @@ export default defineManifest({
   side_panel: { default_path: "sidepanel.html" },
   // SQLite (conversation storage) and QuickJS (the agent's scripts) are WebAssembly. Images and
   // media load only from the extension or inline data: the model's replies are untrusted, and a
-  // remote image in one would carry whatever its URL holds to its server.
+  // remote image in one would carry whatever its URL holds to its server. For the same reason no
+  // form may submit anywhere: Relay's own forms are handled in the page.
   content_security_policy: {
     extension_pages:
-      "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:",
+      "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; form-action 'none'",
   },
   permissions: ["sidePanel", "debugger", "tabs", "storage", "unlimitedStorage", "userScripts"],
   // Model providers. Granted hosts are exempt from CORS, so a response without CORS headers (an

@@ -154,6 +154,11 @@ export function QuestionPanel({ flow }: { flow: QuestionFlow }) {
         </div>
       </div>
       <p className="text-sm font-medium text-pretty">{question.question}</p>
+      {question.detail ? (
+        <pre className="max-h-48 overflow-auto rounded-md bg-muted px-2 py-1.5 font-mono text-xs break-words whitespace-pre-wrap">
+          {question.detail}
+        </pre>
+      ) : null}
       {question.options.length > 0 ? (
         <div
           role={question.multiSelect ? "group" : "radiogroup"}

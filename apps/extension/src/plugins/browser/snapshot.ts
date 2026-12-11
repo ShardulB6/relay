@@ -150,6 +150,18 @@ export function snapshotInPage(options: SnapshotOptions): string {
     return clean(alt ?? el.getAttribute("title") ?? "");
   };
 
+  // A password, card detail or one-time code, as describeInPage in approval.ts recognizes them:
+  // the model never needs one, and it would go to the model provider.
+  const secret = (el: HTMLInputElement): boolean => {
+    const hints =
+      `${el.getAttribute("autocomplete") ?? ""} ${el.name} ${el.id} ${el.getAttribute("aria-label") ?? ""} ${el.placeholder}`.toLowerCase();
+    return (
+      el.type === "password" ||
+      /one-time-code/.test(hints) ||
+      /\bcc-|card.?(number|num|no)\b|cardnumber|\bcvc|\bcvv|\bcsc\b|security.?code/.test(hints)
+    );
+  };
+
   const describe = (el: Element, role: string): string => {
     const id = `e${++counter}`;
     refs.set(id, el);
@@ -157,8 +169,8 @@ export function snapshotInPage(options: SnapshotOptions): string {
     if (el instanceof HTMLInputElement) {
       if (el.type === "checkbox" || el.type === "radio") {
         if (el.checked) line += " (checked)";
-      } else if (el.type !== "password" && el.value) {
-        line += ` value=${JSON.stringify(clip(el.value, 60))}`;
+      } else if (el.value) {
+        line += secret(el) ? " (filled in)" : ` value=${JSON.stringify(clip(el.value, 60))}`;
       }
     } else if (el instanceof HTMLTextAreaElement) {
       if (el.value) line += ` value=${JSON.stringify(clip(el.value, 60))}`;

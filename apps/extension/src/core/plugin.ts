@@ -98,6 +98,32 @@ export interface UserQuestion {
   /** 2–4 choices, or none when the user must type the answer. */
   options: { label: string; description?: string }[];
   multiSelect?: boolean;
+  /** Shown as is below the question, such as code the user should check before answering. */
+  detail?: string;
+}
+
+/** The answers that let a tool go ahead with an action, or not. */
+export const ALLOW = "Allow";
+export const DENY = "Don't allow";
+
+/**
+ * The error a tool fails with when the user did not allow its action, with what they wrote
+ * instead, if anything.
+ */
+export function notAllowedError(answer: readonly string[]): Error {
+  const said = answer.filter((text) => text !== DENY).join("; ");
+  return new Error(
+    `The user did not allow this${said ? ` and said: "${said}"` : ""}. Nothing was done. Do not try to do it another way; ask the user what they want instead.`,
+  );
+}
+
+/** Ask the user to allow an action, once. Fails with `notAllowedError` unless they do. */
+export async function confirmAction(
+  ask: ToolOptions["ask"],
+  question: Omit<UserQuestion, "options" | "multiSelect">,
+): Promise<void> {
+  const answer = await ask({ ...question, options: [{ label: ALLOW }, { label: DENY }] });
+  if (!answer.includes(ALLOW)) throw notAllowedError(answer);
 }
 
 /** Files the user attached to a conversation, by name. */

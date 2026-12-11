@@ -148,6 +148,8 @@ function harness(url: string, pageUrl = url, files = noFiles) {
   const opened = new OpenedTabs(storage);
   const sites = new SitePolicies(storage);
   const known = new KnownSites();
+  // What the browser plugin does when the user sends a message: the site they are on is theirs.
+  if (URL.canParse(url)) known.add(new URL(url).hostname);
   const ask = vi.fn(allowAll);
   const tools = new Map(
     browserTools({ tabs, opened, sites, known }).map((tool) => [tool.name, tool]),
@@ -769,7 +771,7 @@ describe("approvals", () => {
     await web.run("page_goto", { url: "https://evil.test/?q=secret" });
     expect(asked(web)).toEqual(["Allow Relay to open https://evil.test/?q=secret?"]);
     web.ask.mockResolvedValueOnce(["Don't allow"]);
-    await expect(web.run("tabs_open", { url: "https://evil.test/" })).rejects.toThrow(
+    await expect(web.run("tabs_open", { url: "https://other.test/" })).rejects.toThrow(
       "did not allow",
     );
     expect(chrome.tabs.create).not.toHaveBeenCalled();
@@ -778,6 +780,76 @@ describe("approvals", () => {
     await web.run("tabs_open", { url: "https://www.shop.test/deals" });
     await web.run("page_goto", { url: "https://other.example/" });
     expect(web.ask).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("the user's other tabs", () => {
+  const NEWS = "https://news.example.com/";
+  const MAIL = "https://mail.test/inbox/123";
+  const READ_MAIL = "Allow Relay to read and control your tab on mail.test?";
+  const asked = (web: Pick<ReturnType<typeof harness>, "ask">) =>
+    web.ask.mock.calls.map(([question]) => question.question);
+
+  /** The user is on the news, and has their mail open in tab 7, on a site they did not name. */
+  function withMailTab() {
+    const web = harness(NEWS);
+    const tabs: Record<number, Partial<chrome.tabs.Tab>> = {
+      1: { id: 1, url: NEWS, title: "News" },
+      7: { id: 7, url: MAIL, title: "Re: salary - me@mail.test" },
+    };
+    vi.mocked(chrome.tabs.get).mockImplementation(
+      async (id: number) => (tabs[id] ?? { id, url: NEWS }) as never,
+    );
+    vi.mocked(chrome.tabs.query).mockResolvedValue(Object.values(tabs) as never);
+    return { ...web, tabs };
+  }
+
+  test("are read only once the user allows their site, and are listed by site until then", async () => {
+    const web = withMailTab();
+    expect(await web.run("tabs_list", {})).toEqual([
+      expect.objectContaining({ id: 1, title: "News", url: NEWS }),
+      expect.objectContaining({ id: 7, title: "", url: "https://mail.test/" }),
+    ]);
+
+    web.ask.mockResolvedValueOnce(["Don't allow"]);
+    await expect(web.run("page_snapshot", { tabId: 7 })).rejects.toThrow("did not allow");
+    expect(web.attach).not.toHaveBeenCalled();
+
+    // Allowed once, the site stays readable for the rest of the run.
+    web.page.url = () => MAIL;
+    await web.run("page_snapshot", { tabId: 7 });
+    await web.run("page_screenshot", { tabId: 7 });
+    expect(asked(web)).toEqual([READ_MAIL, READ_MAIL]);
+    expect(await web.run("tabs_list", {})).toContainEqual(
+      expect.objectContaining({ id: 7, title: "Re: salary - me@mail.test", url: MAIL }),
+    );
+
+    // A tab that went to another site since it was attached is asked about too.
+    const navigated = harness(NEWS, MAIL);
+    await navigated.run("page_snapshot", {});
+    expect(asked(navigated)).toEqual([READ_MAIL]);
+  });
+
+  test("are closed only once the user allows it, unlike tabs Relay opened", async () => {
+    const web = withMailTab();
+    web.ask.mockResolvedValueOnce(["Don't allow"]);
+    await expect(web.run("tabs_close", { tabId: 7 })).rejects.toThrow("did not allow");
+    expect(chrome.tabs.remove).not.toHaveBeenCalled();
+    await web.run("tabs_close", { tabId: 7 });
+    expect(chrome.tabs.remove).toHaveBeenCalledWith(7);
+    expect(asked(web)).toEqual([
+      "Allow Relay to close your tab “Re: salary - me@mail.test” on mail.test?",
+      "Allow Relay to close your tab “Re: salary - me@mail.test” on mail.test?",
+    ]);
+
+    // A tab that is on no site, such as a new tab page, is asked about without one.
+    web.tabs[9] = { id: 9, url: "chrome://newtab/", title: "New Tab" };
+    await web.run("tabs_close", { tabId: 9 });
+    expect(asked(web).at(-1)).toBe("Allow Relay to close your tab “New Tab”?");
+
+    const { id } = (await web.run("tabs_open", { url: `${NEWS}world` })) as { id: number };
+    await web.run("tabs_close", { tabId: id });
+    expect(web.ask).toHaveBeenCalledTimes(3);
   });
 });
 

@@ -152,9 +152,10 @@ export function BrowserSettings({ storage }: { storage: KeyValueStore }) {
   return (
     <div className="flex flex-col gap-6">
       <FieldDescription>
-        Relay asks before it submits or sends something, uploads a file, runs its own JavaScript on
-        a page, or goes to a site you didn’t name in your message. It never types passwords, payment
-        card details or one-time codes: it asks you to enter them in the tab.
+        Relay asks before it reads or goes to a site you didn’t name in your message, submits or
+        sends something, uploads a file, runs its own JavaScript on a page, or closes a tab it
+        didn’t open. It never types passwords, payment card details or one-time codes: it asks you
+        to enter them in the tab.
       </FieldDescription>
 
       {error ? (

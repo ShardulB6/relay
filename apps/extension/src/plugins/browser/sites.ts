@@ -1,8 +1,9 @@
 import type { KeyValueStore } from "../../core/storage.ts";
 
 /**
- * What the agent may do on a site. On "ask", it asks the user before consequential actions:
- * submitting, sending, uploading, running its own JavaScript, or going to another site. On
+ * What the agent may do on a site. On "ask", it asks the user before reading a site they did
+ * not name, and before consequential actions: submitting, sending, uploading, running its own
+ * JavaScript, going to another site, or closing their tab. On
  * "allow", it goes ahead. On "block", it cannot read or control the site at all.
  */
 export type SitePolicy = "allow" | "ask" | "block";

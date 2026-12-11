@@ -28,9 +28,12 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
-/** Nothing in a message loads from the network: no media, and no styles that could fetch. */
+/**
+ * Nothing in a message loads from the network: no media, and no styles that could fetch. No
+ * forms either, which could send what the user types to any server with one click.
+ */
 const SANITIZE = {
-  FORBID_TAGS: ["audio", "video", "source", "picture", "track", "style"],
+  FORBID_TAGS: ["audio", "video", "source", "picture", "track", "style", "form"],
   // The attribute marking table resize handles is Relay's, added after sanitizing.
   FORBID_ATTR: ["style", "srcset", "poster", "background", HANDLE_ATTRIBUTE],
 };
