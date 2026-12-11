@@ -85,7 +85,9 @@ export default definePlugin({
         parameters: obj({ id: str(), enabled: bool() }),
         returns: UserScriptDetailsSchema,
         execute: async ({ id, enabled }, { ask }) => {
-          if (enabled) await approveScript(ask, "turn on", await userscripts.get(id));
+          if (enabled) {
+            await approveScript(ask, "turn on", { ...(await userscripts.get(id)), enabled });
+          }
           return userscripts.setEnabled(id, enabled);
         },
       }),

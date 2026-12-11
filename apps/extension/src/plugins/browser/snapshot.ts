@@ -152,12 +152,13 @@ export function snapshotInPage(options: SnapshotOptions): string {
 
   // A password, card detail or one-time code, as describeInPage in approval.ts recognizes them:
   // the model never needs one, and it would go to the model provider.
-  const secret = (el: HTMLInputElement): boolean => {
+  const secret = (el: HTMLInputElement | HTMLSelectElement): boolean => {
     const hints =
-      `${el.getAttribute("autocomplete") ?? ""} ${el.name} ${el.id} ${el.getAttribute("aria-label") ?? ""} ${el.placeholder} ${nameOf(el)}`.toLowerCase();
+      `${el.getAttribute("autocomplete") ?? ""} ${el.name} ${el.id} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("placeholder") ?? ""} ${nameOf(el)}`.toLowerCase();
     return (
       el.type === "password" ||
-      /one.?time.?code/.test(hints) ||
+      /(current|new)-password/.test(hints) ||
+      /one.?time.?code|\botp\b|verification.?code|passcode/.test(hints) ||
       /\bcc-|card.?(number|num|no)\b|cardnumber|\bcvc|\bcvv|\bcsc\b|security.?code/.test(hints)
     );
   };
@@ -176,7 +177,9 @@ export function snapshotInPage(options: SnapshotOptions): string {
       if (el.value) line += ` value=${JSON.stringify(clip(el.value, 60))}`;
     } else if (el instanceof HTMLSelectElement) {
       const selected = clean(el.selectedOptions[0]?.textContent ?? "");
-      if (selected) line += ` value=${JSON.stringify(clip(selected, 60))}`;
+      if (selected) {
+        line += secret(el) ? " (filled in)" : ` value=${JSON.stringify(clip(selected, 60))}`;
+      }
     } else if (role === "link") {
       const href = el.getAttribute("href");
       if (href) line += ` -> ${clip(href, 100)}`;

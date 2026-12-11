@@ -157,6 +157,13 @@ test("the agent's userscripts are saved and turned on only once the user approve
     denied,
   );
   expect(registrations.size).toBe(0);
+  expect(ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      question: "Allow Relay to turn on the userscript “Hide sidebar”?",
+      detail:
+        "Runs on https://example.com/* on every page load, even when Relay is closed.\n\nhide()",
+    }),
+  );
 
   // So does changing it while it is off: the user may turn it on later without reading it again.
   ask.mockResolvedValueOnce(["Don't allow"]);

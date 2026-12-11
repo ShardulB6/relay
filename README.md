@@ -107,8 +107,9 @@ A script can do only what those tools allow, so it cannot read your stored crede
 the agent works, Chrome shows its "started debugging this browser" banner; Relay detaches when
 the agent is idle.
 
-The tools themselves ask you, in the message box, before a script reads or controls a tab on a
-site you didn't name in your message or weren't already on, goes to such a site, submits or sends
+The tools themselves ask you, in the message box, before a script reads, controls or brings to the
+front a tab on a site you didn't name in your message or weren't already on (naming example.com
+does not cover mail.example.com), goes to such a site, submits or sends
 something, uploads a file, runs its own JavaScript in a page, or closes a tab Relay didn't open.
 Allowing a site once lets the rest of that run read it. Until then, scripts see only the site of
 your other tabs, not their titles or addresses. They never type passwords, payment card details or one-time

@@ -11,7 +11,7 @@ import {
 } from "./approval.ts";
 import { SitePolicies } from "./sites.ts";
 import { AttachedTabs, detachedError, OpenedTabs, setMaxOpenTabs } from "./tabs.ts";
-import { browserTools, uploadInPage } from "./tools.ts";
+import { activeTabContext, browserTools, uploadInPage } from "./tools.ts";
 
 const { connectTab } = vi.hoisted(() => ({ connectTab: vi.fn() }));
 vi.mock("puppeteer-core/lib/puppeteer/puppeteer-core-browser.js", () => ({
@@ -136,6 +136,7 @@ function harness(url: string, pageUrl = url, files = noFiles) {
     tabs: {
       get: vi.fn(async (id: number) => ({ id, url })),
       create: vi.fn(async () => ({ id: nextTabId++ })),
+      update: vi.fn(async (id: number) => ({ id, windowId: 1 })),
       remove: vi.fn(async () => {}),
       query: vi.fn(async () => [{ id: 1, url }]),
       onRemoved: {
@@ -144,6 +145,7 @@ function harness(url: string, pageUrl = url, files = noFiles) {
         }),
       },
     },
+    windows: { update: vi.fn() },
   });
   const storage = pluginStore("browser");
   const opened = new OpenedTabs(storage);
@@ -223,10 +225,11 @@ test("scripts cannot control about:blank, which a Relay page may have opened", a
 test("a tool stopped before it attached does not attach after Stop detached every tab", async () => {
   vi.stubGlobal("window", { addEventListener: vi.fn() });
   let showTab!: (tab: Partial<chrome.tabs.Tab>) => void;
+  const shown = new Promise((resolve) => (showTab = resolve));
   vi.stubGlobal("chrome", {
     debugger: { onDetach: { addListener: vi.fn() } },
     tabs: {
-      get: vi.fn(() => new Promise((resolve) => (showTab = resolve))),
+      get: vi.fn(() => shown),
       onRemoved: { addListener: vi.fn() },
     },
   });
@@ -780,7 +783,13 @@ describe("approvals", () => {
     web.known.addFrom("Compare prices on https://www.shop.test/deals and other.example");
     await web.run("tabs_open", { url: "https://www.shop.test/deals" });
     await web.run("page_goto", { url: "https://other.example/" });
+    await web.run("page_goto", { url: "https://shop.test/" });
     expect(web.ask).toHaveBeenCalledTimes(2);
+
+    // Writing to someone at a site is not asking to read it.
+    web.known.addFrom("Reply to jane@mail.test");
+    await web.run("page_goto", { url: "https://mail.test/" });
+    expect(web.ask).toHaveBeenCalledTimes(3);
   });
 });
 
@@ -827,6 +836,12 @@ describe("the user's other tabs", () => {
       expect.objectContaining({ id: 7, title: SUBJECT, url: MAIL }),
     );
 
+    // A tab Relay cannot control is not named either.
+    web.tabs[8] = { id: 8, url: "file:///home/me/salary.pdf", title: "salary.pdf" };
+    const error = (await web.run("page_snapshot", { tabId: 8 }).catch((e: unknown) => e)) as Error;
+    expect(error.message).toMatch("A file: page cannot be controlled");
+    expect(error.message).not.toContain("salary");
+
     // A tab that went to another site since it was attached is asked about too.
     const navigated = harness(NEWS, MAIL);
     await navigated.run("page_snapshot", {});
@@ -843,6 +858,26 @@ describe("the user's other tabs", () => {
     });
     await expect(deciding.run("page_snapshot", {})).rejects.toThrow("went to another page");
     expect(deciding.page.evaluate).not.toHaveBeenCalled();
+    // Before Relay attached to it, too.
+    const unattached = withMailTab();
+    unattached.ask.mockImplementationOnce(async () => {
+      unattached.tabs[7] = { id: 7, url: BANK };
+      return ["Allow"];
+    });
+    await expect(unattached.run("page_snapshot", { tabId: 7 })).rejects.toThrow(
+      "went to another page",
+    );
+    expect(unattached.attach).not.toHaveBeenCalled();
+    // Or whether to go to another site: the user's new page there stays open.
+    const going = harness(NEWS);
+    going.ask.mockImplementationOnce(async () => {
+      going.page.url = () => `${NEWS}compose`;
+      return ["Allow"];
+    });
+    await expect(going.run("page_goto", { url: "https://other.test/" })).rejects.toThrow(
+      "went to another page",
+    );
+    expect(going.page.goto).not.toHaveBeenCalled();
 
     // While a tool waits for an element.
     const web = harness(NEWS);
@@ -859,7 +894,48 @@ describe("the user's other tabs", () => {
       "went to another page",
     );
     expect(web.mouse.click).not.toHaveBeenCalled();
+    // Whether the element showed up says something about the page too.
+    web.page.url = () => NEWS;
+    await expect(web.run("page_wait_for", { selector: "#mail" })).rejects.toThrow(
+      "went to another page",
+    );
     expect(web.ask).not.toHaveBeenCalled();
+
+    // Allowing every site does not let a tool go on in a page it cannot control.
+    const anywhere = harness(NEWS);
+    await anywhere.sites.setDefault("allow");
+    anywhere.page.waitForSelector.mockImplementation(async () => {
+      anywhere.page.url = () => RELAY_PAGE;
+      return anywhere.handle;
+    });
+    await expect(anywhere.run("page_screenshot", { selector: "#x" })).rejects.toThrow(
+      "cannot be controlled",
+    );
+  });
+
+  test("are brought to the front only once the user allows their site, which then counts as theirs", async () => {
+    const web = withMailTab();
+    web.ask.mockResolvedValueOnce(["Don't allow"]);
+    await expect(web.run("tabs_activate", { tabId: 7 })).rejects.toThrow("did not allow");
+    expect(chrome.tabs.update).not.toHaveBeenCalled();
+    await web.run("tabs_activate", { tabId: 7 });
+    expect(chrome.tabs.update).toHaveBeenCalledWith(7, { active: true });
+    expect(asked(web)).toEqual([READ_MAIL, READ_MAIL]);
+
+    // The tab the user is on when they write is theirs to read.
+    const own = withMailTab();
+    vi.mocked(chrome.tabs.query).mockResolvedValue([own.tabs[7]] as never);
+    expect(await activeTabContext(own)).toBe(`Active tab: "${SUBJECT}" at ${MAIL}`);
+    await own.run("page_snapshot", { tabId: 7 });
+    expect(own.ask).not.toHaveBeenCalled();
+
+    // Unless Relay opened it: a redirect may have left it on a site the user did not pick.
+    const redirected = withMailTab();
+    vi.mocked(chrome.tabs.query).mockResolvedValue([redirected.tabs[7]] as never);
+    (await redirected.opened.reserve()).opened(7);
+    expect(await activeTabContext(redirected)).toBe('Active tab: "" at https://mail.example.com/');
+    await redirected.run("page_snapshot", { tabId: 7 });
+    expect(asked(redirected)).toEqual([READ_MAIL]);
   });
 
   test("a redirect lands on shows only its site, until the user lets Relay read it", async () => {
@@ -870,6 +946,17 @@ describe("the user's other tabs", () => {
       return null;
     });
     web.page.title.mockResolvedValue(SUBJECT);
+    expect(await web.run("page_goto", { url: "https://short.example/x" })).toEqual({
+      url: "https://mail.example.com/",
+      title: "",
+    });
+    // Or one that comes while Relay reads the title.
+    web.page.url = () => NEWS;
+    web.page.goto.mockResolvedValue(null);
+    web.page.title.mockImplementation(async () => {
+      web.page.url = () => MAIL;
+      return SUBJECT;
+    });
     expect(await web.run("page_goto", { url: "https://short.example/x" })).toEqual({
       url: "https://mail.example.com/",
       title: "",
@@ -895,6 +982,11 @@ describe("the user's other tabs", () => {
       `Allow Relay to close your tab “${SUBJECT}” on mail.example.com?`,
       `Allow Relay to close your tab “${SUBJECT}” on mail.example.com?`,
     ]);
+    // Without "Always allow", which would let Relay do anything there.
+    expect(web.ask.mock.calls[0]![0].options.map((option) => option.label)).toEqual([
+      "Allow",
+      "Don't allow",
+    ]);
 
     // A tab that is on no site, such as a new tab page, is asked about without one.
     web.tabs[9] = { id: 9, url: "chrome://newtab/", title: "New Tab" };
@@ -911,6 +1003,10 @@ describe("the user's other tabs", () => {
 
     const { id } = (await web.run("tabs_open", { url: `${NEWS}world` })) as { id: number };
     await web.run("tabs_close", { tabId: id });
+    // Nor are tabs on a site the user allows.
+    await web.sites.set("mail.example.com", "allow");
+    web.tabs[7] = { id: 7, url: MAIL, title: SUBJECT };
+    await web.run("tabs_close", { tabId: 7 });
     expect(web.ask).toHaveBeenCalledTimes(4);
   });
 });
@@ -1023,6 +1119,11 @@ describe("describeInPage", () => {
     expect(describeInPage(element("input", { name: "cvv" })).secret).toBe("payment");
     expect(describeInPage(element("input", { autocomplete: "one-time-code" })).secret).toBe("code");
     expect(describeInPage(element("input", { name: "one_time_code" })).secret).toBe("code");
+    expect(describeInPage(element("input", { name: "otp" })).secret).toBe("code");
+    // A password shown as text by a "show password" button.
+    expect(
+      describeInPage(element("input", { type: "text", autocomplete: "current-password" })).secret,
+    ).toBe("password");
     expect(describeInPage(element("input", { name: "email" })).secret).toBeUndefined();
   });
 });

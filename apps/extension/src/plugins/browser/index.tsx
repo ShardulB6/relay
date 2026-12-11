@@ -1,11 +1,11 @@
 import { definePlugin } from "../../core/plugin.ts";
-import { isBlocked, KnownSites } from "./approval.ts";
+import { KnownSites } from "./approval.ts";
 import { LIFELINE_PORT } from "./background.ts";
 import { BROWSER_PROMPT } from "./prompt.ts";
 import { BrowserSettings } from "./settings.tsx";
-import { siteOf, SitePolicies } from "./sites.ts";
-import { activeTab, AttachedTabs, OpenedTabs } from "./tabs.ts";
-import { browserTools } from "./tools.ts";
+import { SitePolicies } from "./sites.ts";
+import { AttachedTabs, OpenedTabs } from "./tabs.ts";
+import { activeTabContext, browserTools } from "./tools.ts";
 
 /**
  * Browser control through scripts: instead of one model turn per action, the model writes a
@@ -52,15 +52,8 @@ export default definePlugin({
     relay.on("before_agent_start", async ({ prompt }) => {
       // Going to a site the user named, or the one they are on, is what they asked for.
       known.addFrom(prompt);
-      const tab = await activeTab();
-      if (!tab) return;
-      if (await isBlocked(sites, tab.url)) {
-        // Its title and URL can say who the user is.
-        return { context: "Active tab: a site the user has blocked Relay on." };
-      }
-      const site = tab.url && siteOf(tab.url);
-      if (site) known.add(site);
-      return { context: `Active tab: "${tab.title ?? ""}" at ${tab.url ?? "(unknown URL)"}` };
+      const context = await activeTabContext({ opened, sites, known });
+      return context ? { context } : undefined;
     });
 
     relay.on("run_end", () => {

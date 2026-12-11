@@ -56,7 +56,7 @@ export async function approve(
       { label: ALLOW, description: once },
       {
         label: always,
-        description: `Relay won't ask again on ${site}. Change this in the Browser scripting plugin's settings.`,
+        description: `Relay will read and act on ${site} and its subdomains without asking, in this and later tasks. Change this in the Browser scripting plugin's settings.`,
       },
       { label: DENY },
     ],
@@ -82,7 +82,8 @@ export class KnownSites {
 
   /** Remember the sites named in `text`, by hostname or URL. */
   addFrom(text: string): void {
-    for (const [name] of text.toLowerCase().matchAll(/\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b/g)) {
+    // Not the domain of an email address: writing to someone there is not asking to read it.
+    for (const [name] of text.toLowerCase().matchAll(/(?<![@\w.-])(?:[a-z0-9-]+\.)+[a-z]{2,}\b/g)) {
       this.add(name);
     }
   }
@@ -262,9 +263,9 @@ export function describeInPage(target: Element): ElementInfo {
   const hints =
     `${attr("autocomplete")} ${attr("name")} ${el.id} ${attr("aria-label")} ${attr("placeholder")}`.toLowerCase();
   const secret =
-    type === "password"
+    type === "password" || /(current|new)-password/.test(hints)
       ? "password"
-      : /one.?time.?code/.test(hints)
+      : /one.?time.?code|\botp\b|verification.?code|passcode/.test(hints)
         ? "code"
         : /\bcc-|card.?(number|num|no)\b|cardnumber|\bcvc|\bcvv|\bcsc\b|security.?code/.test(hints)
           ? "payment"
