@@ -131,10 +131,12 @@ async function withPage<T>(
   const target = await attach(tabs, id, signal);
   assertControllable(target.url());
   await approveReading(sites, known, ask, target.url());
-  // The tab may have gone elsewhere while the user decided.
-  await assertStillReadable(browser, target);
+  // The tab may have gone elsewhere while the user decided. The URL is read once, so the site
+  // recorded is the one checked.
+  const url = target.url();
+  await assertReadable(browser, url);
   // The user let Relay read it there, so a tab Relay opened stays theirs there next message.
-  browser.opened.went(id, siteOf(target.url()));
+  browser.opened.went(id, siteOf(url));
   const lost = tabs.lost(id);
   try {
     return await action(target, AbortSignal.any([signal, lost]), id);

@@ -121,7 +121,8 @@ export function snapshotInPage(options: SnapshotOptions): string {
 
   // A label's text, without what is typed into fields inside it: that may be a secret.
   const labelText = (label: Element | null | undefined): string => {
-    if (!label) return "";
+    // aria-labelledby can name the field itself.
+    if (!label || label.matches("input, textarea, select")) return "";
     const copy = label.cloneNode(true) as Element;
     for (const field of copy.querySelectorAll("input, textarea, select")) field.remove();
     return copy.textContent ?? "";
