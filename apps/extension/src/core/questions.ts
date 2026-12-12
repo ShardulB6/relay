@@ -33,7 +33,10 @@ const AnswerSchema = obj({
   answers: arr(str()),
 });
 
-export type Question = Static<typeof QuestionSchema>;
+export type Question = Static<typeof QuestionSchema> & {
+  /** Shown as is below the question, such as code the user should check before answering. */
+  detail?: string;
+};
 export type Answer = Static<typeof AnswerSchema>;
 
 /** What the transcript keeps of an answered `ask_user` call. */

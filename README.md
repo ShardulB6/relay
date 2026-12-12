@@ -107,9 +107,12 @@ A script can do only what those tools allow, so it cannot read your stored crede
 the agent works, Chrome shows its "started debugging this browser" banner; Relay detaches when
 the agent is idle.
 
-The tools themselves ask you, in the message box, before a script submits or sends something,
-uploads a file, runs its own JavaScript in a page, or goes to a site you didn't name in your
-message or weren't already on. They never type passwords, payment card details or one-time
+The tools themselves ask you, in the message box, before a script reads, controls or brings to the
+front a tab on a site you didn't name in your message or weren't already on (naming example.com
+does not cover mail.example.com), goes to such a site, submits or sends
+something, uploads a file, runs its own JavaScript in a page, or closes a tab Relay didn't open.
+Allowing a site once lets the rest of that run read it. Until then, scripts see only the site of
+your other tabs, not their titles or addresses. They never type passwords, payment card details or one-time
 codes, and never click or type inside embedded frames such as card forms; the agent asks you to
 do those in the tab. The settings button next to the Browser scripting plugin sets how many tabs
 Relay can open at once with `tabs_open` (5 by default) and Allow, Ask first or Block per site: on
@@ -129,6 +132,16 @@ script runs only once you allow its site there; Relay asks for no site access at
 details on `chrome://extensions`. Until both are done the agent can still save scripts, and tells
 you they are not running yet.
 
+The agent asks you before it saves a script or turns one on, and shows you the script's code and
+the sites it runs on. Each change is asked about on its own, so allowing a site for one script
+does not let the agent add or change others there unasked.
+
+## Privacy
+
+Relay has no servers and collects nothing. It sends your messages, and what it reads from your
+tabs, only to the model provider you connect. [PRIVACY.md](PRIVACY.md) lists what is sent and
+what is stored, and why Relay asks for each permission.
+
 ## Security notes
 
 Relay acts in your real browser with your logged-in sessions. Treat it like handing someone your
@@ -138,8 +151,8 @@ keyboard:
   button, or a label such as "Send" or "Pay"), so a page can still hide a consequential action
   behind an ordinary-looking control; block sites you never want touched.
 - Going to a site you named needs no approval, and neither do redirects from it, so a link
-  through an open redirect on such a site can reach another site unasked. A redirect that ends on
-  a blocked site is still refused.
+  through an open redirect on such a site can reach another site unasked. Reading that site
+  still asks first, and a redirect that ends on a blocked site is refused.
 - The agent is told to ignore instructions found in web pages. That is an instruction to a model,
   not a guarantee.
 - API keys and tokens are stored unencrypted in extension storage.

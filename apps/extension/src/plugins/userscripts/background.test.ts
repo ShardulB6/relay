@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
+import type { RelayAPI, Tool, UserQuestion } from "../../core/plugin.ts";
 import { settingsItem } from "../../core/settings.ts";
 import type { UserScriptsRequest } from "./protocol.ts";
 import { fakeUserScripts, storedScripts as stored } from "./test-fakes.ts";
@@ -105,4 +106,75 @@ test("turning the plugin off in settings unregisters its scripts until it is bac
   await vi.waitFor(() => expect(registrations.size).toBe(0));
   await settingsItem.setValue(settingsItem.fallback);
   await vi.waitFor(() => expect(registrations.has(script.id)).toBe(true));
+});
+
+test("the agent's userscripts are saved and turned on only once the user approves their code and sites", async () => {
+  const { registrations } = await backgroundHarness();
+  const { default: plugin } = await import("./index.tsx");
+  const tools = new Map<string, Tool>();
+  await plugin.setup({
+    registerTool: (tool: Tool) => tools.set(tool.name, tool),
+    registerPromptSection: () => {},
+    registerSettingsPage: () => {},
+  } as unknown as RelayAPI);
+  const ask = vi.fn(async (_question: UserQuestion) => ["Allow"]);
+  const run = (name: string, args: unknown) =>
+    tools.get(name)!.execute(args as never, {
+      signal: new AbortController().signal,
+      files: { names: async () => [], get: async () => undefined },
+      ask,
+    }) as Promise<{ id: string }>;
+  const denied = "did not allow";
+
+  ask.mockResolvedValueOnce(["Don't allow"]);
+  await expect(run("userscripts_save", { name: "Hide sidebar", code: "hide()" })).rejects.toThrow(
+    denied,
+  );
+  expect(await stored()).toEqual([]);
+
+  const script = await run("userscripts_save", { name: "Hide\nsidebar", code: "hide()" });
+  expect(ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      question: "Allow Relay to save the userscript “Hide sidebar”?",
+      detail:
+        "Runs on https://example.com/* on every page load, even when Relay is closed.\n\nhide()",
+    }),
+  );
+  expect(registrations.size).toBe(1);
+
+  // Each change is approved on its own, though the site already runs the script.
+  ask.mockResolvedValueOnce(["Don't allow"]);
+  await expect(
+    run("userscripts_save", { id: script.id, name: "Hide sidebar", code: "steal()" }),
+  ).rejects.toThrow(denied);
+  expect(await stored()).toMatchObject([{ code: "hide()" }]);
+
+  // Turning a script off needs no approval; turning it back on does.
+  await run("userscripts_set_enabled", { id: script.id, enabled: false });
+  expect(ask).toHaveBeenCalledTimes(3);
+  ask.mockResolvedValueOnce(["Don't allow"]);
+  await expect(run("userscripts_set_enabled", { id: script.id, enabled: true })).rejects.toThrow(
+    denied,
+  );
+  expect(registrations.size).toBe(0);
+  expect(ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      question: "Allow Relay to turn on the userscript “Hide sidebar”?",
+      detail:
+        "Runs on https://example.com/* on every page load, even when Relay is closed.\n\nhide()",
+    }),
+  );
+
+  // So does changing it while it is off: the user may turn it on later without reading it again.
+  ask.mockResolvedValueOnce(["Don't allow"]);
+  await expect(
+    run("userscripts_save", { id: script.id, name: "Hide sidebar", code: "steal()" }),
+  ).rejects.toThrow(denied);
+  expect(ask).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      detail:
+        "Runs on https://example.com/* on every page load, even when Relay is closed, once turned on.\n\nsteal()",
+    }),
+  );
+  expect(await stored()).toMatchObject([{ code: "hide()", enabled: false }]);
 });

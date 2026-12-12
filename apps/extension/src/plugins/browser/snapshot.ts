@@ -119,6 +119,15 @@ export function snapshotInPage(options: SnapshotOptions): string {
     return null;
   };
 
+  // A label's text, without what is typed into fields inside it: that may be a secret.
+  const labelText = (label: Element | null | undefined): string => {
+    // aria-labelledby can name the field itself.
+    if (!label || label.matches("input, textarea, select")) return "";
+    const copy = label.cloneNode(true) as Element;
+    for (const field of copy.querySelectorAll("input, textarea, select")) field.remove();
+    return copy.textContent ?? "";
+  };
+
   const nameOf = (el: Element): string => {
     const aria = el.getAttribute("aria-label");
     if (aria && clean(aria)) return clean(aria);
@@ -127,7 +136,7 @@ export function snapshotInPage(options: SnapshotOptions): string {
       const text = clean(
         labelledBy
           .split(/\s+/)
-          .map((id) => document.getElementById(id)?.textContent ?? "")
+          .map((id) => labelText(document.getElementById(id)))
           .join(" "),
       );
       if (text) return text;
@@ -137,7 +146,7 @@ export function snapshotInPage(options: SnapshotOptions): string {
       el instanceof HTMLTextAreaElement ||
       el instanceof HTMLSelectElement
     ) {
-      const label = clean(el.labels?.[0]?.textContent ?? "");
+      const label = clean(labelText(el.labels?.[0]));
       if (label) return label;
       if (el instanceof HTMLInputElement && ["button", "submit", "reset"].includes(el.type)) {
         return clean(el.value);
@@ -150,6 +159,19 @@ export function snapshotInPage(options: SnapshotOptions): string {
     return clean(alt ?? el.getAttribute("title") ?? "");
   };
 
+  // A password, card detail or one-time code, as describeInPage in approval.ts recognizes them:
+  // the model never needs one, and it would go to the model provider.
+  const secret = (el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement): boolean => {
+    const hints =
+      `${el.getAttribute("autocomplete") ?? ""} ${el.name} ${el.id} ${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("placeholder") ?? ""} ${nameOf(el)}`.toLowerCase();
+    return (
+      el.type === "password" ||
+      /(current|new)-password/.test(hints) ||
+      /one.?time.?code|\botp\b|verification.?code|passcode/.test(hints) ||
+      /\bcc-|card.?(number|num|no)\b|cardnumber|\bcvc|\bcvv|\bcsc\b|security.?code/.test(hints)
+    );
+  };
+
   const describe = (el: Element, role: string): string => {
     const id = `e${++counter}`;
     refs.set(id, el);
@@ -157,14 +179,18 @@ export function snapshotInPage(options: SnapshotOptions): string {
     if (el instanceof HTMLInputElement) {
       if (el.type === "checkbox" || el.type === "radio") {
         if (el.checked) line += " (checked)";
-      } else if (el.type !== "password" && el.value) {
-        line += ` value=${JSON.stringify(clip(el.value, 60))}`;
+      } else if (el.value) {
+        line += secret(el) ? " (filled in)" : ` value=${JSON.stringify(clip(el.value, 60))}`;
       }
     } else if (el instanceof HTMLTextAreaElement) {
-      if (el.value) line += ` value=${JSON.stringify(clip(el.value, 60))}`;
+      if (el.value) {
+        line += secret(el) ? " (filled in)" : ` value=${JSON.stringify(clip(el.value, 60))}`;
+      }
     } else if (el instanceof HTMLSelectElement) {
       const selected = clean(el.selectedOptions[0]?.textContent ?? "");
-      if (selected) line += ` value=${JSON.stringify(clip(selected, 60))}`;
+      if (selected) {
+        line += secret(el) ? " (filled in)" : ` value=${JSON.stringify(clip(selected, 60))}`;
+      }
     } else if (role === "link") {
       const href = el.getAttribute("href");
       if (href) line += ` -> ${clip(href, 100)}`;
