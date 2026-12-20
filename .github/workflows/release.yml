@@ -15,12 +15,17 @@ concurrency:
 jobs:
   release:
     name: Build and publish extension
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - name: Require main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Releases run only from main, not $GITHUB_REF_NAME"
+          exit 1
+
       - name: Check out main
         uses: actions/checkout@v6
         with:

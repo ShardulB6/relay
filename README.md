@@ -72,11 +72,11 @@ GitHub Actions runs CI on pull requests and pushes to `main`: it checks formatti
 types, runs unit tests, and builds the extension.
 
 To publish a release, set the new `version` in `apps/extension/package.json` (the extension
-manifest uses it) and merge that to `main`. Then open **Actions → Release → Run workflow**. It
-builds the extension and publishes a GitHub release tagged `v<version>` with the extension ZIP
-attached and the pull requests merged since the previous release listed in its notes. It fails
-if that version is already released. Releases are immutable once published, so a broken release
-is fixed by releasing a new version.
+manifest uses it) and merge that to `main`. Then run **Actions → Release → Run workflow** on
+`main`; it fails on any other branch. It builds the extension and publishes a GitHub release
+tagged `v<version>` with the extension ZIP attached and the pull requests merged since the
+previous release listed in its notes. It fails if that version is already released. Releases are
+immutable once published, so a broken release is fixed by releasing a new version.
 
 ## Providers
 
